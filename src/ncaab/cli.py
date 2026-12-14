@@ -30,10 +30,10 @@ def _source():
         sys.exit(f"error: {e}")
 
 
-def _check_budget(con, needed: int, force: bool) -> None:
+def _check_budget(con, needed: int, force: bool, out=sys.stdout) -> None:
     used = ingest.calls_this_month(con)
     limit = monthly_limit()
-    print(f"API calls: {used} used this month, about {needed} needed, limit {limit}.")
+    print(f"API calls: {used} used this month, about {needed} needed, limit {limit}.", file=out)
     if used + needed > limit and not force:
         sys.exit("error: this would exceed the monthly limit. Use fewer seasons or pass --force.")
 
@@ -131,12 +131,42 @@ def cmd_compare(args) -> None:
     con.close()
 
 
+def _ensure_schedule(con, season: int, force: bool = False, refresh: bool = False) -> None:
+    """Refresh the stored schedule when asked, or when it is missing or stale."""
+    from ncaab import schedule
+    age = schedule.age_days(con, season)
+    if not refresh and age is not None and age <= schedule.STALE_DAYS:
+        return
+    today = date.today()
+    try:
+        _check_budget(con, schedule.planned_calls(season, today), force, out=sys.stderr)
+        n = schedule.refresh(_source(), con, season, today)
+        print(f"schedule refreshed: {n} games from {today} on", file=sys.stderr)
+    except SystemExit:
+        raise
+    except Exception as e:   # no key, network trouble: fall back to what is stored
+        print(f"warning: schedule not refreshed ({e}); using stored schedule", file=sys.stderr)
+
+
 def cmd_matchup(args) -> None:
-    from ncaab import matchup
+    from ncaab import matchup, schedule
     con = db.connect()
     try:
+        home, game = args.home, None
+        if args.next and home is None:
+            _ensure_schedule(con, args.season, args.force)
+            as_of = args.as_of or matchup.latest_as_of(con, args.season)
+            a = matchup.find_team(con, args.season, as_of, args.team_a)
+            b = matchup.find_team(con, args.season, as_of, args.team_b)
+            game = schedule.next_meeting(con, args.season, a, b)
+            if game is None:
+                print("note: no upcoming game between these teams in the stored schedule; "
+                      "using a neutral site", file=sys.stderr)
+            else:
+                home = game["home"]
         m = matchup.matchup(con, args.team_a, args.team_b, args.season,
-                            home=args.home, as_of=args.as_of, margin_sd=args.sd)
+                            home=home, as_of=args.as_of, margin_sd=args.sd)
+        m.game = game
     except (LookupError, ValueError) as e:
         sys.exit(f"error: {e}")
     if args.json:
@@ -145,6 +175,20 @@ def cmd_matchup(args) -> None:
     else:
         print(matchup.format_report(m))
     con.close()
+
+
+def cmd_schedule(args) -> None:
+    from ncaab import matchup, schedule
+    con = db.connect()
+    try:
+        _ensure_schedule(con, args.season, args.force, refresh=args.refresh)
+        tid = matchup.find_team(con, args.season, matchup.latest_as_of(con, args.season), args.team)
+        games = schedule.upcoming(con, args.season, tid, args.n)
+    except (LookupError, ValueError) as e:
+        sys.exit(f"error: {e}")
+    finally:
+        con.close()
+    print("\n".join(schedule.describe(g) for g in games) or "no upcoming games stored")
 
 
 def cmd_profile(args) -> None:
@@ -338,6 +382,17 @@ def main(argv: list[str] | None = None) -> None:
                    help="use the ratings saved for this date; default: latest")
     m.add_argument("--sd", type=float, default=11.4, help="margin SD for win probability")
     m.add_argument("--json", action="store_true", help="print all matchup data as JSON")
+    m.add_argument("--next", action="store_true",
+                   help="use the venue of the teams' next scheduled game (--home overrides)")
+    m.add_argument("--force", action="store_true", help="ignore the monthly call limit")
+
+    sc = sub.add_parser("schedule", help="a team's upcoming games")
+    sc.add_argument("team")
+    sc.add_argument("--season", type=int, default=current_season())
+    sc.add_argument("-n", type=int, default=10, help="how many games")
+    sc.add_argument("--refresh", action="store_true", help="re-fetch the schedule now")
+    sc.add_argument("--force", action="store_true")
+    sc.set_defaults(fn=cmd_schedule)
     m.set_defaults(fn=cmd_matchup)
 
     t = sub.add_parser("backtest", help="score frozen ratings on past NCAA tournaments")

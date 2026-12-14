@@ -1,6 +1,6 @@
 ---
 name: scout
-description: Write a college basketball scouting report from this project's data — one team's strengths, weaknesses, and style, or how two teams match up (where each side's strengths meet the other's weaknesses, the key battles, and what decides the game). Use when the user asks to scout a team, break down a matchup, compare two teams' strengths and weaknesses, or preview an NCAA tournament game. Arguments: one team, or two teams, optionally "at <team>" for a home game.
+description: Write a college basketball scouting report from this project's data — one team's strengths, weaknesses, and style, or how two teams match up (where each side's strengths meet the other's weaknesses, the key battles, and what decides the game). For two teams it looks up their next scheduled game and uses that venue. Use when the user asks to scout a team, break down a matchup, compare two teams' strengths and weaknesses, or preview an NCAA tournament game. Arguments: one team, or two teams, optionally "at <team>", "neutral", or "in March" to set the site.
 ---
 
 # Scout
@@ -13,10 +13,17 @@ Run from the project root (`/Users/ktzeng/Projects/ncaab`):
 
 | Request | Command |
 |---|---|
-| Two teams, neutral site (March default) | `uv run ncaab matchup "Team A" "Team B" --json` |
-| Team A at home | add `--home a`; Team B at home: `--home b` |
-| One team | `uv run ncaab profile "Team" --json` |
-| Past season or date | add `--season 2026` and/or `--as-of 2026-03-15` |
+| Two teams (default) | `uv run ncaab matchup "Team A" "Team B" --next --json` |
+| User names the site ("at Duke") | `--home a` or `--home b` instead of `--next` (a = first team) |
+| User says neutral, "in March", or "tournament" | no `--next`, no `--home` (neutral site) |
+| One team | `uv run ncaab profile "Team" --json`, plus `uv run ncaab schedule "Team" -n 3` |
+| Past season or date | add `--season 2026` and/or `--as-of 2026-03-15`; skip `--next` |
+
+**Venue (`--next`).** The command finds the two teams' next scheduled game and projects it at that venue: home court or neutral site. The JSON field `scheduled_game` has the date, tip time (ET), venue, city, and `neutral_site`. Then:
+
+- `scheduled_game` is set: open the report with the game ("Sun Dec 20, 7:30 PM ET, Enterprise Center, St. Louis — neutral site").
+- `scheduled_game` is null: the teams have no upcoming game in the schedule. Say so in one line, and note the projection assumes a neutral site.
+- The schedule refreshes itself when it is over 3 days old (about 5 API calls). Progress lines go to stderr; stdout is pure JSON.
 
 - Team names are forgiving (`st johns`, `uconn`). If the command fails with "Did you mean", pick the obvious match or ask.
 - If it says no ratings are stored, run `uv run ncaab ratings` first (no API calls). Do not run `update` or `backfill` unless the user asks: they spend API calls.
@@ -38,13 +45,13 @@ Use this structure. Every claim cites a number from the JSON.
 
 **Matchup report:**
 
-1. **Bottom line** (2–3 sentences): projected score, favorite and win probability, and the one or two battles most likely to decide it.
+1. **Game and bottom line**: one line with the date, time, venue, and site (from `scheduled_game`, or "no game scheduled; neutral site assumed"). Then 2–3 sentences: projected score, favorite and win probability, and the one or two battles most likely to decide it. For a home game, say the projection includes home court.
 2. **Team identities**, one short section per team: how it wins (top strengths, offense and defense), where it is exposed (weaknesses), pace and shot profile, schedule strength and record vs the top 50.
 3. **Key battles**: a table of the 3–5 `head_to_head` rows that matter most. Pick rows where a strength meets a weakness (big percentile gaps), strength vs strength on a high-leverage factor (eFG% matters most, then turnovers, then rebounding, then free throws), and style collisions (a heavy 3-point team vs a defense that allows or denies threes; fast vs slow pace). For each: offense pctile, defense pctile, expected rate vs D1 average, and who has the edge.
 4. **How each team wins**: 2–3 concrete conditions per team, drawn from the battles ("Houston wins if it keeps Illinois off the offensive glass: Illinois is 100th pct in OR%, Houston's defense 85th").
 5. **Variance and caveats**: three-point-heavy games and big pace gaps widen the range of outcomes; early-season numbers (under ~15 games) are noisy; the model has no player-level data (injuries, transfers, lineup changes).
 
-**Single-team report:** bottom line (rank, rating, record, schedule), strengths, weaknesses, style, then "how to beat them" built from the weaknesses and style.
+**Single-team report:** bottom line (rank, rating, record, schedule), strengths, weaknesses, style, then "how to beat them" built from the weaknesses and style. End with the next 3 games from `ncaab schedule`.
 
 ## 4. Rules
 

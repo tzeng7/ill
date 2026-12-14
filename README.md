@@ -44,7 +44,11 @@ Daily routine: `uv run ncaab update`, then `uv run ncaab ratings`.
 ```
 uv run ncaab matchup Illinois Houston            # neutral site (March)
 uv run ncaab matchup Duke "North Carolina" --home b
+uv run ncaab matchup Duke "North Carolina" --next     # venue of their next scheduled game
+uv run ncaab schedule Illinois                         # a team's upcoming games
 ```
+
+`--next` looks up the teams' next scheduled game and projects it at that venue: home court or neutral site. The schedule (date, tip time, venue, neutral flag) comes from the API's games endpoint. The full rest of the season is about 5 calls. It is stored in the `schedule` table, and it refreshes automatically when it is more than 3 days old (`ncaab schedule TEAM --refresh` forces it). If the teams have no upcoming game, the projection uses a neutral site and says so.
 
 The report shows the projected score, margin, win probability, both teams' ratings, a Four Factors comparison (each team's offense against the other's defense, as D1 percentiles), and style flags: edges, strength-vs-strength battles, three-point reliance against three-point defense, and pace clashes.
 
@@ -70,7 +74,7 @@ uv run ncaab profile Illinois --json    # the same, as data
 
 Checked out of sample (fit Dec 15 and Feb 1, 2023–2026, predict each game's rates over the next 30 days, 20,754 team-games): the adjusted stats cut prediction error by 5.9–9.1% against the raw season numbers, on all 10 stats. The ridge strength (8 games) was picked on the same check; 4–16 all do about as well.
 
-**Scout skill.** `.claude/skills/scout/SKILL.md` is a Claude Code skill for this project. Ask Claude to "scout Illinois vs Houston" or "break down Duke's strengths and weaknesses", or type `/scout Illinois Houston`. It runs `matchup --json` or `profile --json`, and writes a report: bottom line, each team's identity, the key battles where strengths meet weaknesses, how each team wins, and caveats. It uses only the numbers the command returns.
+**Scout skill.** `.claude/skills/scout/SKILL.md` is a Claude Code skill for this project. Ask Claude to "scout Illinois vs Houston" or "break down Duke's strengths and weaknesses", or type `/scout Illinois Houston`. It runs `matchup --next --json` (so the report uses the real venue of the teams' next game) or `profile --json`, and writes a report: bottom line, each team's identity, the key battles where strengths meet weaknesses, how each team wins, and caveats. It uses only the numbers the command returns.
 
 ## Bracket simulator
 
@@ -155,18 +159,19 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 
 | Path | Purpose |
 |---|---|
-| `src/ncaab/schema.sql` | Tables `teams`, `team_games`, `raw_game_teams`, `api_calls`, `ratings`, `rating_fits`, `api_ratings`; views `d1_team_games`, `team_season_profile` |
+| `src/ncaab/schema.sql` | Tables `teams`, `team_games`, `raw_game_teams`, `api_calls`, `ratings`, `rating_fits`, `api_ratings`, `schedule`; views `d1_team_games`, `team_season_profile` |
 | `src/ncaab/ratings.py` | Ridge-regression adjusted efficiency and tempo |
 | `src/ncaab/matchup.py` | Game projection, win probability, style flags |
 | `src/ncaab/backtest.py` | Tournament backtest, regular-season holdout, tuning |
 | `src/ncaab/bracket.py` | Bracket files, past-bracket rebuild, Monte Carlo simulation |
 | `src/ncaab/profile.py` | Opponent-adjusted stats, team profiles, head-to-head data |
+| `src/ncaab/schedule.py` | Upcoming games: refresh, next meeting, venue |
 | `.claude/skills/scout/` | Claude Code skill: scouting reports from `profile` / `matchup --json` |
 | `brackets/` | Bracket CSV files (`2026.csv` is a real example) |
 | `src/ncaab/flatten.py` | API payload to flat row; possession formula |
 | `src/ncaab/ingest.py` | Date-window fetching, upserts, call logging |
 | `src/ncaab/client.py` | Wrapper over the `cbbd` client with retries |
-| `src/ncaab/cli.py` | `init`, `backfill`, `update`, `status`, `ratings`, `compare`, `matchup`, `profile`, `backtest`, `bracket` |
+| `src/ncaab/cli.py` | `init`, `backfill`, `update`, `status`, `ratings`, `compare`, `matchup`, `profile`, `schedule`, `backtest`, `bracket` |
 | `data/ncaab.duckdb` | The database (not committed) |
 
 ## Data notes

@@ -151,6 +151,25 @@ CREATE TABLE IF NOT EXISTS rating_fits (
 -- Added after the first release; ADD COLUMN IF NOT EXISTS upgrades old databases.
 ALTER TABLE rating_fits ADD COLUMN IF NOT EXISTS prior_regress DOUBLE;
 
+-- Upcoming games (schedule.py). Replaced from the refresh date onward on each refresh.
+CREATE TABLE IF NOT EXISTS schedule (
+    game_id      INTEGER PRIMARY KEY,
+    season       INTEGER NOT NULL,
+    start_date   TIMESTAMP NOT NULL,   -- UTC
+    status       VARCHAR,
+    season_type  VARCHAR,
+    tournament   VARCHAR,
+    neutral_site BOOLEAN NOT NULL,
+    home_team_id INTEGER,
+    home_team    VARCHAR,
+    away_team_id INTEGER,
+    away_team    VARCHAR,
+    venue        VARCHAR,
+    city         VARCHAR,
+    state        VARCHAR,
+    fetched_at   TIMESTAMP NOT NULL DEFAULT current_timestamp
+);
+
 -- The API's own adjusted ratings, stored for comparison only.
 CREATE TABLE IF NOT EXISTS api_ratings (
     season      INTEGER NOT NULL,

@@ -46,6 +46,11 @@ class CbbdSource:
         return self._call(self._games.get_game_teams,
                           start_date_range=start_date_range, end_date_range=end_date_range)
 
+    def get_games(self, start_date_range: datetime, end_date_range: datetime) -> list:
+        """Scheduled and finished games (venue, home/away, neutral site), no box scores."""
+        return self._call(self._games.get_games,
+                          start_date_range=start_date_range, end_date_range=end_date_range)
+
     def get_teams(self, season: int) -> list:
         return self._call(self._teams.get_teams, season=season)
 

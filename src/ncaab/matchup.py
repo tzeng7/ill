@@ -55,6 +55,7 @@ class Matchup:
     margin: float                 # a.pts - b.pts
     factors: pd.DataFrame = field(default_factory=pd.DataFrame)
     flags: list[str] = field(default_factory=list)
+    game: dict | None = None      # the scheduled game this projection is for (schedule.py)
 
 
 def _phi(x: float) -> float:
@@ -226,8 +227,11 @@ def format_report(m: Matchup) -> str:
     a, b = m.a, m.b
     fav, dog = (a, b) if m.margin >= 0 else (b, a)
     where = "neutral site" if m.site == "neutral" else f"at {m.site}"
-    lines = [
-        f"{a.team} vs {b.team}, {where} (ratings through {m.as_of})",
+    lines = [f"{a.team} vs {b.team}, {where} (ratings through {m.as_of})"]
+    if m.game:
+        from .schedule import describe
+        lines.append(f"  Next meeting: {describe(m.game)}")
+    lines += [
         "",
         f"  Projected: {a.team} {a.pts:.0f}, {b.team} {b.pts:.0f} in {m.possessions:.0f} possessions",
         f"  {fav.team} by {abs(m.margin):.1f}, win probability {fav.win_prob:.0%} "
@@ -264,6 +268,7 @@ def matchup_data(con: duckdb.DuckDBPyConnection, m: Matchup) -> dict:
         r["verdict"] = "style" if r["style"] else _classify(r["off_pctile"], r["def_pctile"])
     return {
         "season": m.season, "as_of": str(m.as_of), "site": m.site,
+        "scheduled_game": m.game,
         "projection": {"possessions": round(m.possessions, 1), "margin_for_a": round(m.margin, 1),
                        "a": side(m.a), "b": side(m.b)},
         "a": profile.team_profile(con, m.season, m.as_of, m.a.team_id, table),
