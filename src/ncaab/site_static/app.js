@@ -504,7 +504,7 @@ async function renderTeam(id) {
     const us = p && (home ? p.home_pts : p.away_pts), them = p && (home ? p.away_pts : p.home_pts);
     return h("tr", { title: [g.time_et, g.venue, g.neutral_site ? "neutral site" : ""].filter(Boolean).join(" · ") },
       h("td", { class: "l muted" }, g.date_et.replace(/^\w+ /, "").replace(/, \d{4}$/, "")),
-      h("td", { class: "l" }, g.neutral_site ? "vs " : home ? "" : "at ",
+      h("td", { class: "l wrap" }, g.neutral_site ? "vs " : home ? "" : "at ",
         oppRank ? rk(oppRank) : "", " ", oppRank ? teamLink(oppId, opp) : opp, g.neutral_site ? h("span", { class: "muted" }, " (N)") : ""),
       h("td", null, p ? `${us.toFixed(0)}–${them.toFixed(0)}` : ""),
       h("td", null, p ? h("b", null, pct(win)) : ""));
@@ -513,7 +513,7 @@ async function renderTeam(id) {
   const results = h("table", null, h("tbody", null, t.results.map((g) => {
     const won = g.pts > g.opp_pts;
     return h("tr", null, h("td", { class: "l muted" }, g.date.slice(5)),
-      h("td", { class: "l" }, g.site === "A" ? "at " : g.site === "N" ? "vs " : "", g.opp_rank ? rk(g.opp_rank) : "", " ",
+      h("td", { class: "l wrap" }, g.site === "A" ? "at " : g.site === "N" ? "vs " : "", g.opp_rank ? rk(g.opp_rank) : "", " ",
         g.opp_rank ? teamLink(g.opp_id, g.opp) : g.opp),
       h("td", null, h("b", null, won ? "W" : "L"), ` ${g.pts}–${g.opp_pts}`));
   })));
@@ -539,8 +539,8 @@ async function renderTeam(id) {
         h("section", null, h("h2", null, "Rating by week"), trendBox,
           h("details", null, h("summary", null, "Show as table"), h("table", null, h("tbody", null,
             t.history.map((x) => h("tr", null, h("td", { class: "l" }, x.as_of), h("td", null, signed(x.adj_em, 1)), h("td", null, `#${x.rank}`))))))),
-        h("section", null, h("h2", null, "Next games"), upcoming),
-        h("section", null, h("h2", null, "Results"), results))),
+        h("section", { class: "scroll" }, h("h2", null, "Next games"), upcoming),
+        h("section", { class: "scroll" }, h("h2", null, "Results"), results))),
   );
   trend(trendBox, t.history);
 }
