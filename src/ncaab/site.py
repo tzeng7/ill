@@ -187,7 +187,8 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
         })
 
     games = _games(con, season, rt, fit, now, GAME_DAYS)
-    out_names = avail[avail["status"].isin(["out", "missed last"])].groupby("team_id")["name"].apply(list)
+    missing = avail[avail["status"].isin(["out", "missed last"])]
+    out_names = missing.groupby("team_id")[["name", "status"]].apply(lambda d: d.to_dict("records"))
     for g in games:
         g["home_out"] = out_names.get(g["home_id"], [])
         g["away_out"] = out_names.get(g["away_id"], [])
