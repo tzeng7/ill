@@ -52,7 +52,7 @@ def test_bad_header(con, tmp_path):  # noqa: F811
 def test_notes_override_box_score_flags(con, tmp_path):  # noqa: F811
     # Box scores flag Out Two and Gone Early (out) and Missed Last (missed last) on team 1.
     p = write(tmp_path, "T1,Out Two,available,back from ankle,\nT1,steady,doubtful,illness,\nT1,Ghost,out,,\n")
-    s = site.build(con, 2027, tmp_path / "site", now=NOW, injuries=[], fetch_espn=False, notes_path=p)
+    s = site.build(con, 2027, tmp_path / "site", now=NOW, injuries=[], fetch_espn=False, fetch_odds=False, notes_path=p)
     assert s["notes"] == 3 and s["notes_unmatched"] == ["T1: Ghost"]
     data = json.loads((tmp_path / "site" / "data.json").read_text())
     g = next(g for g in data["games"] if g["away_id"] == 1)

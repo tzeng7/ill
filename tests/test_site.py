@@ -43,7 +43,7 @@ def con(tmp_path):
 
 def build(con, tmp_path):
     out = tmp_path / "site"
-    summary = site.build(con, 2027, out, now=NOW, injuries=[], fetch_espn=False)
+    summary = site.build(con, 2027, out, now=NOW, injuries=[], fetch_espn=False, fetch_odds=False)
     strict = lambda p: json.loads(p.read_text(), parse_constant=lambda c: pytest.fail(f"{c} in {p.name}"))
     return out, summary, strict
 
@@ -96,5 +96,26 @@ def test_bad_bracket_file_fails_the_build(con, tmp_path):
     (tmp_path / "brackets").mkdir()
     (tmp_path / "brackets" / "2027.csv").write_text("region,seed,team\nEast,1,T1\nEast,16,Nowhere State\n")
     with pytest.raises(ValueError, match="2027.csv:3"):
-        site.build(con, 2027, tmp_path / "site", now=NOW, injuries=[], fetch_espn=False,
+        site.build(con, 2027, tmp_path / "site", now=NOW, injuries=[], fetch_espn=False, fetch_odds=False,
                    brackets=tmp_path / "brackets")
+
+
+def test_stored_pinnacle_odds_reach_game_rows(con, tmp_path):
+    from ncaab import odds
+    from .test_odds import market, matchup as pm
+    snap = odds.parse([pm(1, "T1", "T0", start="2027-03-04T00:00:00Z")],      # listed reversed
+                      [market(1, "spread", [("home", -2.5, -110), ("away", 2.5, -110)]),
+                       market(1, "total", [("over", 140.5, -105), ("under", 140.5, -115)])],
+                      datetime(2027, 3, 3, 6))
+    con.register("snap", snap)
+    con.execute("INSERT INTO odds BY NAME SELECT * FROM snap")
+    con.execute("INSERT INTO odds_fetches VALUES ('2027-03-03 06:00', true, 1)")
+    out, summary, strict = build(con, tmp_path)
+    data = strict(out / "data.json")
+    games = {g["game_id"]: g for g in data["games"]}
+    assert games[9001]["odds"]["spread"] == 2.5 and games[9001]["odds"]["total"] == 140.5
+    assert games[9002]["odds"] is None
+    assert data["odds"]["games"] == 1 and data["odds"]["fetched_at"].startswith("2027-03-03T06:00")
+    team0 = strict(out / "teams" / "0.json")
+    assert team0["upcoming"][0]["odds"]["spread"] == 2.5
+    assert summary["odds"] == "off"

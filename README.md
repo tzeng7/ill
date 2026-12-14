@@ -18,8 +18,8 @@ A public dashboard on GitHub Pages, rebuilt twice a day and on every push to `ma
 | Page | What it shows |
 |---|---|
 | Ratings | Every D1 team: AdjEM, AdjO, AdjD, tempo, schedule strength, 7-day rank change, availability flags; an offense-vs-defense chart |
-| Games | The next 7 days, projected at the real venue: score, spread, win probability, and who is missing |
-| Matchup | Any two teams: projection at their next meeting's venue (or one you pick), each team's strengths and weaknesses, the key battles, and who is missing. Every game row links here |
+| Games | The next 7 days, projected at the real venue: score, spread, win probability, who is missing, and Pinnacle's line when posted |
+| Matchup | Any two teams: projection at their next meeting's venue (or one you pick), Pinnacle's spread, total and moneyline next to the model's, each team's strengths and weaknesses, the key battles, and who is missing. Every game row links here |
 | Availability | Your injury notes, then rotation players who missed recent games or lost minutes |
 | Bracket | After Selection Sunday: each team's chance to reach each round. Before it: last season's bracket as the model saw it the day before, next to what happened |
 | Team (click any team) | Rating by week, opponent-adjusted percentiles, rotation with status, upcoming games, recent results |
@@ -52,6 +52,8 @@ Illinois,Andrej Stojakovic,questionable,hamstring,2026-12-21
 - The repo is public, so notes are public.
 
 **Missing players and projections.** Projections do not change for missing players. `uv run ncaab absence --start 2026-11-25 --end 2026-12-13` measures the effect on past games (ratings refit before each game day). On 839 games in Dec 2026 it found none: k = -0.25 ± 0.95 points per 1.0 of missing minute share, and the adjustment made out-of-sample error slightly worse (12.01 → 12.06). Weighting by scoring share instead of minutes gave the same answer. Rerun it later in the season; if it reports a reliable effect, set `ABSENCE_K` in `src/ncaab/site.py` and the matchup page applies it.
+
+**Betting lines.** Each build fetches Pinnacle's current college lines (spread, total, moneyline, American odds) from the unauthenticated API behind pinnacle.com: two requests, no key. The API is unofficial and can change or block without notice; when it fails, the site builds without lines and the stored copy stays. Pinnacle posts most college lines on game day, so the 3 PM ET run catches most of that night's games. A Pinnacle game is matched to the schedule by start time (within 12 hours) and team names; spelling differences go in `ALIASES` in `src/ncaab/odds.py`, and the build log lists any game it could not match. Every fetch is kept in the `odds` table. "Win chance" is the moneyline's implied probability with Pinnacle's margin removed. In the 2022–26 backtest the closing line was more accurate than the model (see "Against betting lines").
 
 **Bracket.** On Selection Sunday, add `brackets/2027.csv` (format in the Bracket simulator section) and push.
 
@@ -229,11 +231,12 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 
 | Path | Purpose |
 |---|---|
-| `src/ncaab/schema.sql` | Tables `teams`, `team_games`, `raw_game_teams`, `api_calls`, `ratings`, `rating_fits`, `api_ratings`, `schedule`, `player_games`, `lines`; views `d1_team_games`, `team_season_profile` |
+| `src/ncaab/schema.sql` | Tables `teams`, `team_games`, `raw_game_teams`, `api_calls`, `ratings`, `rating_fits`, `api_ratings`, `schedule`, `player_games`, `lines`, `odds`, `odds_fetches`; views `d1_team_games`, `team_season_profile` |
 | `src/ncaab/ratings.py` | Ridge-regression adjusted efficiency and tempo |
 | `src/ncaab/matchup.py` | Game projection, win probability, style flags |
 | `src/ncaab/backtest.py` | Tournament backtest, regular-season holdout, tuning |
 | `src/ncaab/lines.py`, `market.py` | Past betting lines; the model tested against them |
+| `src/ncaab/odds.py` | Current Pinnacle lines for the dashboard |
 | `src/ncaab/bracket.py` | Bracket files, past-bracket rebuild, Monte Carlo simulation |
 | `src/ncaab/profile.py` | Opponent-adjusted stats, team profiles, head-to-head data |
 | `src/ncaab/schedule.py` | Upcoming games: refresh, next meeting, venue |

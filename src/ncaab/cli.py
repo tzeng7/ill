@@ -152,7 +152,8 @@ def cmd_site(args) -> None:
         season = latest
     from ncaab import notes
     try:
-        s = site.build(con, season, Path(args.out), fetch_espn=not args.no_espn, notes_path=Path(args.notes))
+        s = site.build(con, season, Path(args.out), fetch_espn=not args.no_espn, notes_path=Path(args.notes),
+                       fetch_odds=not args.no_odds)
     except notes.NoteError as e:
         sys.exit(f"error in injury notes: {e}")
     except ValueError as e:
@@ -166,6 +167,10 @@ def cmd_site(args) -> None:
           f"ratings as of {s['as_of']}")
     for u in s["notes_unmatched"]:
         print(f"warning: injury note for a player not in the box scores: {u}", file=sys.stderr)
+    print(f"Pinnacle odds: {s['odds']}; {s['odds_matched']} games matched")
+    if s["odds_unmatched"]:
+        print(f"note: {len(s['odds_unmatched'])} odds games not matched to the schedule: "
+              + "; ".join(s["odds_unmatched"][:15]), file=sys.stderr)
 
 
 def cmd_daily(args) -> None:
@@ -595,6 +600,7 @@ def main(argv: list[str] | None = None) -> None:
     st.add_argument("--season", type=int, default=current_season())
     st.add_argument("--out", default="site")
     st.add_argument("--no-espn", action="store_true", help="skip the ESPN injury feed")
+    st.add_argument("--no-odds", action="store_true", help="skip the Pinnacle odds fetch")
     st.add_argument("--notes", default="injuries.csv", help="manual injury notes (see ncaab.notes)")
     st.set_defaults(fn=cmd_site)
 

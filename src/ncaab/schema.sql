@@ -223,3 +223,29 @@ CREATE TABLE IF NOT EXISTS lines (
     fetched_at       TIMESTAMP NOT NULL DEFAULT current_timestamp,
     PRIMARY KEY (game_id, provider)
 );
+
+-- Pinnacle odds for upcoming games (Pinnacle's guest API), one row per game per fetch.
+-- spread is the home team's line: -5.5 means home favored by 5.5. Prices are American.
+CREATE TABLE IF NOT EXISTS odds (
+    fetched_at        TIMESTAMP NOT NULL,   -- UTC
+    matchup_id        BIGINT NOT NULL,
+    start_time        TIMESTAMP NOT NULL,   -- UTC
+    home_name         VARCHAR NOT NULL,
+    away_name         VARCHAR NOT NULL,
+    ml_home           DOUBLE,
+    ml_away           DOUBLE,
+    spread            DOUBLE,
+    spread_home_price DOUBLE,
+    spread_away_price DOUBLE,
+    total             DOUBLE,
+    over_price        DOUBLE,
+    under_price       DOUBLE,
+    PRIMARY KEY (fetched_at, matchup_id)
+);
+
+-- Every odds fetch, including failed ones.
+CREATE TABLE IF NOT EXISTS odds_fetches (
+    fetched_at  TIMESTAMP NOT NULL,         -- UTC
+    ok          BOOLEAN NOT NULL,
+    n_games     INTEGER
+);

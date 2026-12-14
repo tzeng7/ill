@@ -28,6 +28,13 @@ function s(tag, attrs, ...kids) {
 }
 const signed = (x, d = 1) => (x > 0 ? "+" : x < 0 ? "−" : "") + Math.abs(x).toFixed(d);
 const pct = (x) => Math.round(x * 100) + "%";
+// Betting lines: American price, points, and the favorite's spread from the home team's line.
+const price = (x) => (x == null ? "—" : (x > 0 ? "+" : "−") + Math.abs(Math.round(x)));
+const pts = (x) => (Number.isInteger(x) ? x.toFixed(0) : x.toFixed(1));
+const favSpread = (o, home, away) => o.spread == null ? null
+  : o.spread === 0 ? "Pick'em" : `${o.spread < 0 ? home : away} −${pts(Math.abs(o.spread))}`;
+const linesTime = () => DATA.odds && DATA.odds.fetched_at ? new Date(DATA.odds.fetched_at)
+  .toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : null;
 const teamLink = (id, name) => h("a", { href: `#/team/${id}` }, name);
 const confName = (c) => c || "—";
 
@@ -229,6 +236,12 @@ function gameRow(g, opts = {}) {
     proj = h("div", { class: "proj" },
       h("div", null, `${g.away_team} ${p.away_pts.toFixed(0)}, ${g.home_team} ${p.home_pts.toFixed(0)}`),
       h("div", { class: "muted" }, `${fav} by ${Math.abs(p.margin).toFixed(1)} · total ${p.total.toFixed(0)}`));
+    const o = g.odds;
+    if (o) {
+      const bits = [favSpread(o, g.home_team, g.away_team), o.total != null ? `O/U ${pts(o.total)}` : null,
+        o.home_win != null ? `${o.home_win >= 0.5 ? g.home_team : g.away_team} ${pct(Math.max(o.home_win, 1 - o.home_win))}` : null];
+      proj.append(h("div", { class: "line" }, h("span", { class: "k" }, "Pinnacle "), bits.filter(Boolean).join(" · ")));
+    }
     wp = h("div", null, h("div", null, h("b", null, pct(prob)), " ", h("span", { class: "muted" }, fav)),
       h("div", { class: "wp", role: "img", "aria-label": `${fav} win probability ${pct(prob)}` },
         h("span", { style: `width:${(prob * 100).toFixed(1)}%` })));
@@ -259,7 +272,8 @@ function renderGames() {
   const sections = [...byDay].map(([day, gs]) => h("section", null, h("h2", null, day), gs.map((g) => gameRow(g))));
   app.replaceChildren(
     h("h1", null, "Upcoming games"),
-    h("p", { class: "sub" }, `Next 7 days, projected at each game's venue. Home court is worth about ${DATA.hca_points} points.`),
+    h("p", { class: "sub" }, `Next 7 days, projected at each game's venue. Home court is worth about ${DATA.hca_points} points.` +
+      (linesTime() ? ` Pinnacle lines as of ${linesTime()}; Pinnacle posts most college lines on game day.` : "")),
     h("div", { class: "filters" }, search, chk),
     sections.length ? h("div", null, sections)
       : h("p", { class: "muted" }, q ? "No games for that team in the next 7 days." : "No games scheduled in the next 7 days."));
@@ -386,6 +400,29 @@ async function renderMatchup(aId, bId, venue) {
   const head = h("thead", null, h("tr", null, ["Battle", "Off. pct", "Def. pct", "Expected", "Type", "Edge"]
     .map((c, i) => h("th", { class: i === 0 || i > 3 ? "l" : "", scope: "col" }, c))));
   const key = rows.filter((r) => !r.style).sort((x, y) => Model.leverage(y) - Model.leverage(x)).slice(0, 6);
+  let linesBlock = "";
+  if (game && game.odds) {
+    const o = game.odds, aHome = game.home_id === aId;
+    const q = Model.predict(A, B, M, game.neutral_site ? 0 : aHome ? 1 : -1);       // at the real venue
+    const home = aHome ? A.team : B.team, away = aHome ? B.team : A.team;
+    const aPrice = (hp, ap) => `${A.team} ${price(aHome ? hp : ap)} · ${B.team} ${price(aHome ? ap : hp)}`;
+    const winA = o.home_win == null ? null : aHome ? o.home_win : 1 - o.home_win;
+    const favA = (x) => (x >= 0.5 ? `${A.team} ${pct(x)}` : `${B.team} ${pct(1 - x)}`);
+    const r = (label, line, prices, model) => h("tr", null, h("th", { class: "l", scope: "row" }, label),
+      h("td", { class: "l" }, line ?? "—", prices ? h("div", { class: "muted small" }, prices) : ""),
+      h("td", { class: "l" }, model));
+    linesBlock = h("section", { class: "scroll" }, h("h2", null, "Betting lines"),
+      h("p", { class: "sub" }, `Pinnacle, as of ${linesTime()}. The model column is this model at the scheduled venue. ` +
+        "In 2022–26 tests the closing line was more accurate than this model (spread error 11.2 vs 11.5 points)."),
+      h("table", { class: "lines" },
+        h("thead", null, h("tr", null, ["", "Pinnacle", "Model"].map((c) => h("th", { class: "l", scope: "col" }, c)))),
+        h("tbody", null,
+          r("Spread", favSpread(o, home, away), o.spread == null ? "" : aPrice(o.spread_home_price, o.spread_away_price),
+            `${q.margin >= 0 ? A.team : B.team} by ${Math.abs(q.margin).toFixed(1)}`),
+          r("Total", o.total == null ? null : pts(o.total),
+            o.total == null ? "" : `Over ${price(o.over_price)} · Under ${price(o.under_price)}`, (q.ptsA + q.ptsB).toFixed(1)),
+          r("Win chance", winA == null ? null : favA(winA), o.ml_home == null ? "" : aPrice(o.ml_home, o.ml_away), favA(q.winA)))));
+  }
   const missingBlock = (T, list) => list.length ? h("p", null, h("b", null, T.team + ": "),
     list.map((x) => `${x.name} (${x.note_status ? x.note_status + (x.note ? ", " + x.note : "") : STATUS[x.status]?.label.toLowerCase() || x.status}, ${pct(x.minute_share)} of minutes)`).join("; ")) : "";
 
@@ -398,6 +435,7 @@ async function renderMatchup(aId, bId, venue) {
       h("div", { class: "wp wide", role: "img", "aria-label": `${L.fav} win probability ${pct(L.prob)}` },
         h("span", { style: `width:${(L.prob * 100).toFixed(1)}%` })),
       adj ? h("p", null, `With players listed as out: `, h("b", null, `${line(adj).text} · ${pct(line(adj).prob)}`)) : ""),
+    linesBlock,
     h("section", { class: "grid2" }, sideSummary(A), sideSummary(B)),
     h("section", { class: "scroll" }, h("h2", null, "Key battles"),
       h("p", { class: "sub" }, "Where one side's strength meets the other's weakness, or two strengths collide. " +
@@ -507,7 +545,9 @@ async function renderTeam(id) {
       h("td", { class: "l wrap" }, g.neutral_site ? "vs " : home ? "" : "at ",
         oppRank ? rk(oppRank) : "", " ", oppRank ? teamLink(oppId, opp) : opp, g.neutral_site ? h("span", { class: "muted" }, " (N)") : ""),
       h("td", null, p ? `${us.toFixed(0)}–${them.toFixed(0)}` : ""),
-      h("td", null, p ? h("b", null, pct(win)) : ""));
+      h("td", null, p ? h("b", null, pct(win)) : ""),
+      h("td", { class: "muted", title: "Pinnacle spread" },
+        g.odds && g.odds.spread != null ? (g.odds.spread === 0 ? "PK" : signed(home ? g.odds.spread : -g.odds.spread, Number.isInteger(g.odds.spread) ? 0 : 1)) : ""));
   }))) : h("p", { class: "muted" }, "No games scheduled.");
 
   const results = h("table", null, h("tbody", null, t.results.map((g) => {

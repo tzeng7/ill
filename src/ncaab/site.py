@@ -24,7 +24,7 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
-from . import espn, ingest, notes, players, profile, ratings, schedule
+from . import espn, ingest, notes, odds, players, profile, ratings, schedule
 from .matchup import MARGIN_SD, Side, latest_as_of, predict
 
 POWER_CONFS = ["ACC", "Big Ten", "Big 12", "SEC", "Big East"]
@@ -106,7 +106,8 @@ def project(home: pd.Series, away: pd.Series, fit: dict, neutral: bool) -> dict:
 
 
 def _games(con, season: int, rt: pd.DataFrame, fit: dict, now: datetime, days: int,
-           team_id: int | None = None, limit: int | None = None) -> list[dict]:
+           team_id: int | None = None, limit: int | None = None,
+           odds_by: dict[int, dict] | None = None) -> list[dict]:
     q = """SELECT * FROM schedule WHERE season = ? AND start_date >= ? AND start_date < ?"""
     params: list = [season, now - timedelta(hours=3), now + timedelta(days=days)]
     if team_id is not None:
@@ -128,6 +129,7 @@ def _games(con, season: int, rt: pd.DataFrame, fit: dict, now: datetime, days: i
             info["projection"] = project(hr, ar, fit, bool(g["neutral_site"]))
         else:
             info["power"], info["projection"] = False, None
+        info["odds"] = (odds_by or {}).get(info["game_id"])
         out.append(info)
     return out
 
@@ -192,7 +194,7 @@ def bracket_page(con: duckdb.DuckDBPyConnection, season: int, as_of: date,
 
 def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime | None = None,
           injuries: list[dict] | None = None, fetch_espn: bool = True,
-          notes_path: Path | None = None, brackets: Path = BRACKETS) -> dict:
+          notes_path: Path | None = None, brackets: Path = BRACKETS, fetch_odds: bool = True) -> dict:
     """Write the site to `out`. Returns a small summary for logging.
 
     notes_path: the manual injury notes CSV (ncaab.notes). A bad row raises
@@ -242,7 +244,15 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
             "flags": int(flags.get(tid, 0)),
         })
 
-    games = _games(con, season, rt, fit, now, GAME_DAYS)
+    # Pinnacle odds: fetch, then match to scheduled games. Fails soft.
+    odds_status = odds.refresh(con, now) if fetch_odds else "off"
+    sched = con.execute("SELECT game_id, start_date, home_team, away_team FROM schedule "
+                        "WHERE season = ? AND start_date >= ? AND start_date < ?",
+                        [season, now - timedelta(hours=3), now + timedelta(days=14)]).df()
+    odds_by, odds_missed = odds.match(odds.latest(con, now), sched)
+    odds_at = odds.last_fetch(con)
+
+    games = _games(con, season, rt, fit, now, GAME_DAYS, odds_by=odds_by)
     # Who is missing, per team: box-score flags, overridden by your notes for the same player.
     missing = avail[avail["status"].isin(["out", "missed last"])]
     out_names: dict[int, list[dict]] = {}
@@ -273,6 +283,9 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
         "espn_injuries": injuries,          # None = feed unreachable, [] = feed lists nobody
         "notes": [{k: v for k, v in n.items() if k != "key"} for n in note_rows],
         "schedule_age_days": schedule.age_days(con, season),
+        "odds": {"book": "Pinnacle", "games": len(odds_by),
+                 "fetched_at": None if odds_at is None else
+                 odds_at.replace(tzinfo=timezone.utc).isoformat(timespec="minutes")},
     }
     out = Path(out)
     if out.exists():
@@ -316,11 +329,12 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
         _write(out / "teams" / f"{tid}.json", {
             **r, "profile": prof,
             "history": [] if h is None else h[["as_of", "rank", "adj_em"]].round(2).to_dict("records"),
-            "upcoming": _games(con, season, rt, fit, now, 200, team_id=tid, limit=6),
+            "upcoming": _games(con, season, rt, fit, now, 200, team_id=tid, limit=6, odds_by=odds_by),
             "results": res, "rotation": roster,
         })
     return {"teams": len(teams), "games": len(games), "flags": len(avail),
             "espn": None if injuries is None else len(injuries), "notes": len(note_rows),
             "bracket": None if bk is None else f"{bk['mode']} {bk['season']}",
             "notes_unmatched": [f"{n['team']}: {n['player']}" for n in note_rows if not n["found"]],
+            "odds": odds_status, "odds_matched": len(odds_by), "odds_unmatched": odds_missed,
             "as_of": str(as_of)}
