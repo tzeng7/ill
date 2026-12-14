@@ -18,6 +18,11 @@ Tempo model, one observation per game:
     40 * poss / game_minutes  =  mu_t  +  T[team_a]  +  T[team_b]
 
     adj_t = avg_tempo + T[team]
+
+Preseason prior (optional): the ridge penalty pulls O, D, and T toward a
+starting value from last season's final ratings instead of toward zero. The
+pull is fixed while games accumulate, so its share of the fit fades as the
+season goes on.
 """
 
 from __future__ import annotations
@@ -29,13 +34,15 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-# Ridge strength for efficiency, in possession-weighted units. Larger values
-# pull teams with few games harder toward average.
-# Chosen by backtest (`ncaab backtest --tune`): on 12,959 regular-season games
-# predicted 1-14 days after cutoffs from Jan 15 to Mar 1 (2022-2026), 100 cut the
-# margin squared error by 0.49 (2.6 SE) versus the first guess of 250. NCAA
-# tournament games, not used for the choice, agreed: -6.6 (3.1 SE).
-EFF_LAMBDA = 100.0
+# Ridge strength for efficiency, in possession-weighted units: how hard each
+# team is pulled toward its preseason starting point (or toward average when
+# there is no prior). 300 is worth about 4 games of possessions.
+# Chosen jointly with PRIOR_REGRESS by backtest (`ncaab backtest --tune`); see
+# README "Preseason priors". Without a prior, the best value was 100.
+EFF_LAMBDA = 300.0
+# Used instead when no prior is available (first stored season, or prior off):
+# shrinking toward plain average needs a lighter touch. Tuned without a prior.
+EFF_LAMBDA_NO_PRIOR = 100.0
 
 # Strength of the pull of the home-court coefficient toward its value in past
 # seasons, in possession-weighted units. A full season has ~800k weighted
@@ -43,6 +50,13 @@ EFF_LAMBDA = 100.0
 # season data (dominated by strong teams hosting weak ones, which shrinkage
 # confuses with home court) leans on history.
 HCA_PRIOR_LAMBDA = 200_000.0
+
+# Preseason prior: each team starts at `PRIOR_REGRESS` x its rating relative to
+# average at the end of last season, and the ridge penalty pulls toward that
+# starting point instead of toward average. Teams with no rated games last
+# season start at average. 0 turns the prior off.
+# Set by backtest; see README "Preseason priors".
+PRIOR_REGRESS = 0.8
 
 # Ridge strength for tempo, in per-game units: game pace noise SD ~5
 # possessions (variance 25), team tempo SD ~3 (variance 9). 25 / 9 ~= 3.
@@ -60,6 +74,7 @@ class Fit:
     ridge_lambda: float
     half_life_days: float | None
     n_games: int
+    prior_regress: float = 0.0   # 0 when no prior was used
 
 
 def load_games(con: duckdb.DuckDBPyConnection, season: int, as_of: date | None) -> pd.DataFrame:
@@ -93,10 +108,13 @@ def _ridge(X: np.ndarray, y: np.ndarray, w: np.ndarray, penalty: np.ndarray,
 
 
 def fit_efficiency(df: pd.DataFrame, teams: np.ndarray, weights: np.ndarray, lam: float,
-                   hca_prior: float | None = None):
+                   hca_prior: float | None = None, o_prior: np.ndarray | None = None,
+                   d_prior: np.ndarray | None = None):
     """Return (mu, O, D, h) for the efficiency model.
 
     hca_prior: when given, h is shrunk toward it with HCA_PRIOR_LAMBDA.
+    o_prior, d_prior: per-team values (same order as `teams`) that O and D are
+    shrunk toward. Default: zero (average).
     """
     idx = {t: i for i, t in enumerate(teams)}
     n, k = len(df), len(teams)
@@ -113,6 +131,10 @@ def fit_efficiency(df: pd.DataFrame, teams: np.ndarray, weights: np.ndarray, lam
     penalty = np.r_[0.0, h_pen, np.full(2 * k, lam)]
     prior = np.zeros(2 + 2 * k)
     prior[1] = hca_prior or 0.0
+    if o_prior is not None:
+        prior[2:2 + k] = o_prior
+    if d_prior is not None:
+        prior[2 + k:] = d_prior
     b = _ridge(X, y, w, penalty, prior)
 
     mu, h, O, D = b[0], b[1], b[2:2 + k], b[2 + k:]
@@ -122,8 +144,12 @@ def fit_efficiency(df: pd.DataFrame, teams: np.ndarray, weights: np.ndarray, lam
     return mu, O, D, h
 
 
-def fit_tempo(df: pd.DataFrame, teams: np.ndarray, weights: np.ndarray, lam: float):
-    """Return (mu_t, T). Uses one row per game, since both teams share the pace."""
+def fit_tempo(df: pd.DataFrame, teams: np.ndarray, weights: np.ndarray, lam: float,
+              t_prior: np.ndarray | None = None):
+    """Return (mu_t, T). Uses one row per game, since both teams share the pace.
+
+    t_prior: per-team values T is shrunk toward (default zero).
+    """
     one = (df["team_id"] < df["opponent_id"]).to_numpy()
     g = df[one]
     idx = {t: i for i, t in enumerate(teams)}
@@ -134,7 +160,8 @@ def fit_tempo(df: pd.DataFrame, teams: np.ndarray, weights: np.ndarray, lam: flo
     X[rows, 1 + g["team_id"].map(idx).to_numpy()] += 1.0
     X[rows, 1 + g["opponent_id"].map(idx).to_numpy()] += 1.0
     y = 40.0 * g["poss"].to_numpy() / g["game_minutes"].to_numpy()
-    b = _ridge(X, y, weights[one], np.r_[0.0, np.full(k, lam)])
+    prior = None if t_prior is None else np.r_[0.0, t_prior]
+    b = _ridge(X, y, weights[one], np.r_[0.0, np.full(k, lam)], prior)
     mu, T = b[0], b[1:]
     # T enters twice per game, so moving mean(T) into mu counts it twice.
     return mu + 2 * T.mean(), T - T.mean()
@@ -149,8 +176,33 @@ def past_hca(con: duckdb.DuckDBPyConnection, season: int) -> float | None:
     return None if v is None else float(v)
 
 
+def preseason_prior(con: duckdb.DuckDBPyConnection, season: int) -> pd.DataFrame | None:
+    """Last season's final ratings relative to average: columns o, d, t, indexed by team_id.
+
+    Fit fresh (not read from the ratings table) with the plain model, so the
+    result does not depend on what was saved or on prior settings. Returns None
+    when last season has no stored games.
+    """
+    try:
+        last = fit(con, season - 1, prior_regress=0.0)
+    except ValueError:
+        return None
+    r = last.ratings.set_index("team_id")
+    return pd.DataFrame({"o": r["adj_o"] - last.avg_eff, "d": r["adj_d"] - last.avg_eff,
+                         "t": r["adj_t"] - last.avg_tempo})
+
+
 def fit(con: duckdb.DuckDBPyConnection, season: int, as_of: date | None = None,
-        lam: float = EFF_LAMBDA, half_life_days: float | None = None) -> Fit:
+        lam: float | None = None, half_life_days: float | None = None,
+        prior_regress: float | None = None, prior: pd.DataFrame | None = None) -> Fit:
+    """Fit ratings for `season` on games through `as_of`.
+
+    lam: ridge strength. Default EFF_LAMBDA with a prior, EFF_LAMBDA_NO_PRIOR without.
+    prior_regress: share of last season's relative rating each team starts
+    from (default PRIOR_REGRESS; 0 = no prior). prior: a precomputed
+    preseason_prior() result, to skip refitting last season in loops.
+    """
+    prior_regress = PRIOR_REGRESS if prior_regress is None else prior_regress
     df = load_games(con, season, as_of)
     if df.empty:
         raise ValueError(f"no D1 games stored for season {season}")
@@ -158,8 +210,18 @@ def fit(con: duckdb.DuckDBPyConnection, season: int, as_of: date | None = None,
 
     teams = np.unique(np.r_[df["team_id"].to_numpy(), df["opponent_id"].to_numpy()])
     w = _recency(df, as_of, half_life_days)
-    mu, O, D, h = fit_efficiency(df, teams, w, lam, hca_prior=past_hca(con, season))
-    mu_t, T = fit_tempo(df, teams, w, TEMPO_LAMBDA)
+    o_p = d_p = t_p = None
+    if prior_regress:
+        if prior is None:
+            prior = preseason_prior(con, season)
+        if prior is not None:
+            pr = prior.reindex(teams).fillna(0.0) * prior_regress
+            o_p, d_p, t_p = pr["o"].to_numpy(), pr["d"].to_numpy(), pr["t"].to_numpy()
+    if lam is None:
+        lam = EFF_LAMBDA if o_p is not None else EFF_LAMBDA_NO_PRIOR
+    mu, O, D, h = fit_efficiency(df, teams, w, lam, hca_prior=past_hca(con, season),
+                                 o_prior=o_p, d_prior=d_p)
+    mu_t, T = fit_tempo(df, teams, w, TEMPO_LAMBDA, t_prior=t_p)
 
     info = (df.sort_values("start_date")
               .groupby("team_id")
@@ -173,7 +235,7 @@ def fit(con: duckdb.DuckDBPyConnection, season: int, as_of: date | None = None,
     r.insert(0, "as_of", as_of)
     r.insert(0, "season", season)
     return Fit(season, as_of, r, float(mu), float(mu_t), float(h), lam, half_life_days,
-               int(df["game_id"].nunique()))
+               int(df["game_id"].nunique()), prior_regress if o_p is not None else 0.0)
 
 
 def save(con: duckdb.DuckDBPyConnection, f: Fit) -> None:
@@ -182,9 +244,11 @@ def save(con: duckdb.DuckDBPyConnection, f: Fit) -> None:
         con.execute("BEGIN")
         con.execute("DELETE FROM ratings WHERE season = ? AND as_of = ?", [f.season, f.as_of])
         con.execute("INSERT INTO ratings BY NAME SELECT * FROM new_ratings")
-        con.execute("INSERT OR REPLACE INTO rating_fits VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        con.execute("""INSERT OR REPLACE INTO rating_fits
+                       (season, as_of, avg_eff, avg_tempo, hca, ridge_lambda, half_life_days,
+                        n_games, prior_regress) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     [f.season, f.as_of, f.avg_eff, f.avg_tempo, f.hca, f.ridge_lambda,
-                     f.half_life_days, f.n_games])
+                     f.half_life_days, f.n_games, f.prior_regress])
         con.execute("COMMIT")
     except Exception:
         con.execute("ROLLBACK")

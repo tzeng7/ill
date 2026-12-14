@@ -89,8 +89,9 @@ POWER_CONFS = ["ACC", "Big Ten", "Big 12", "SEC", "Big East"]
 def cmd_ratings(args) -> None:
     from ncaab import ratings
     con = db.connect()
-    f = ratings.fit(con, args.season, as_of=args.as_of, lam=args.ridge,
-                    half_life_days=args.half_life)
+    f = ratings.fit(con, args.season, as_of=args.as_of,
+                    lam=args.ridge,
+                    half_life_days=args.half_life, prior_regress=args.prior)
     ratings.save(con, f)
     print(f"season {f.season}, games through {f.as_of}: {f.n_games} D1 games, "
           f"{len(f.ratings)} teams")
@@ -143,23 +144,25 @@ def cmd_matchup(args) -> None:
 
 
 def cmd_backtest(args) -> None:
-    from ncaab import backtest as bt
+    from ncaab import backtest as bt, ratings
     con = db.connect()
+    lam = args.ridge
+    prior = ratings.PRIOR_REGRESS if args.prior is None else args.prior
     seasons = list(range(args.first, args.last + 1))
     f2 = lambda x: f"{x:.3f}"
     if args.tune:
         print(f"regular-season holdout, {len(seasons)} seasons: fit at "
-              f"{', '.join(f'{m}/{d}' for m, d in bt.HOLDOUT_CUTOFFS)}, "
+              f"{', '.join(f'{m}/{d}' for m, d in bt.EARLY_CUTOFFS + bt.HOLDOUT_CUTOFFS)}, "
               f"predict the next {bt.HOLDOUT_DAYS} days (sorted by margin RMSE)")
         t = bt.tune(con, seasons, args.ridges, [None if h == 0 else h for h in args.half_lives],
-                    margin_sd=args.sd)
+                    args.priors, margin_sd=args.sd)
         print(t.to_string(index=False, float_format=f2))
         con.close()
         return
-    p = bt.tournament(con, seasons, lam=args.ridge, half_life_days=args.half_life,
-                      margin_sd=args.sd)
+    p = bt.tournament(con, seasons, lam=lam, half_life_days=args.half_life,
+                      margin_sd=args.sd, prior_regress=prior)
     print(f"NCAA tournament, ratings frozen the day before the First Four "
-          f"(ridge {args.ridge:g}, half-life {args.half_life or 'off'}, sd {args.sd:g})")
+          f"(ridge {lam or 'auto'}, prior {prior:g}, half-life {args.half_life or 'off'}, sd {args.sd:g})")
     rows = [{"season": s, **bt.score(g).__dict__} for s, g in p.groupby("season")]
     rows.append({"season": "all", **bt.score(p).__dict__})
     import pandas as pd
@@ -278,7 +281,10 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--season", type=int, default=current_season())
     r.add_argument("--as-of", type=date.fromisoformat, default=None,
                    help="use games on or before this date (YYYY-MM-DD); default: all")
-    r.add_argument("--ridge", type=float, default=100.0, help="ridge strength (shrinkage)")
+    r.add_argument("--ridge", type=float, default=None,
+                   help="ridge strength: pull toward the preseason prior (default 300)")
+    r.add_argument("--prior", type=float, default=None,
+                   help="share of last season's rating to start from (default 0.8; 0 = off)")
     r.add_argument("--half-life", type=float, default=None,
                    help="recency half-life in days; default: all games weigh the same")
     r.add_argument("--top", type=int, default=25)
@@ -301,14 +307,17 @@ def main(argv: list[str] | None = None) -> None:
     t = sub.add_parser("backtest", help="score frozen ratings on past NCAA tournaments")
     t.add_argument("--first", type=int, default=2022)
     t.add_argument("--last", type=int, default=current_season() - 1)
-    t.add_argument("--ridge", type=float, default=100.0)
+    t.add_argument("--ridge", type=float, default=None, help="default 300")
+    t.add_argument("--prior", type=float, default=None, help="default 0.8; 0 = off")
     t.add_argument("--half-life", type=float, default=None)
     t.add_argument("--sd", type=float, default=11.4)
     t.add_argument("--upsets", type=int, default=8, help="how many upsets to list")
     t.add_argument("--tune", action="store_true",
                    help="grid-search ridge and half-life on regular-season games instead")
-    t.add_argument("--ridges", type=float, nargs="+", default=[25, 50, 100, 175, 250, 400])
-    t.add_argument("--half-lives", type=float, nargs="+", default=[0, 30, 60, 120],
+    t.add_argument("--ridges", type=float, nargs="+", default=[100, 200, 300, 400, 550])
+    t.add_argument("--priors", type=float, nargs="+", default=[0, 0.6, 0.8, 1.0],
+                   help="prior regress values to try; 0 = no prior")
+    t.add_argument("--half-lives", type=float, nargs="+", default=[0],
                    help="days; 0 = no recency weighting")
     t.set_defaults(fn=cmd_backtest)
 

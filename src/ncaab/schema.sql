@@ -148,6 +148,8 @@ CREATE TABLE IF NOT EXISTS rating_fits (
     n_games     INTEGER NOT NULL,
     PRIMARY KEY (season, as_of)
 );
+-- Added after the first release; ADD COLUMN IF NOT EXISTS upgrades old databases.
+ALTER TABLE rating_fits ADD COLUMN IF NOT EXISTS prior_regress DOUBLE;
 
 -- The API's own adjusted ratings, stored for comparison only.
 CREATE TABLE IF NOT EXISTS api_ratings (

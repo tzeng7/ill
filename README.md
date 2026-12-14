@@ -30,7 +30,8 @@ To run the update every morning at 7:00, add this line with `crontab -e`:
 |---|---|
 | `--season 2026` | Rate another season |
 | `--as-of 2027-02-01` | Use only games on or before that date |
-| `--ridge 100` | Shrinkage strength (higher pulls teams toward average). 100 was chosen by backtest |
+| `--prior 0.8` | Start each team at this share of last season's rating; `0` turns the prior off |
+| `--ridge 300` | How hard each team is pulled toward its starting point (100 when there is no prior) |
 | `--half-life 30` | Weight recent games more (days until a game counts half) |
 | `--all` | Print all conferences |
 
@@ -86,10 +87,10 @@ Bracket file rules:
 |---|---|
 | Round of 32 | 34% |
 | Sweet 16 | 40% |
-| Elite 8 | 23% |
-| Final Four | 19% |
+| Elite 8 | 22% |
+| Final Four | 18% |
 | Title game | 11% |
-| Champion | 9% |
+| Champion | 8% |
 
 Every champion was in the model's top 8 title chances, and 4 of 5 were in its top 4. The model's favorite (20–25% each year) never won. Title odds are low for everyone, so 5 seasons cannot say much about the later rounds.
 
@@ -97,25 +98,43 @@ Every champion was in the model's top 8 title chances, and 4 of 5 were in its to
 
 ```
 uv run ncaab backtest           # every NCAA tournament game, 2022-2026
-uv run ncaab backtest --tune    # grid-search --ridge and --half-life
+uv run ncaab backtest --tune    # grid-search --ridge, --prior, and --half-life
 ```
 
 `backtest` fits ratings on games through the day before the First Four, then predicts every NCAA tournament game. It prints accuracy, Brier score, log loss, margin error, a calibration table, and the biggest upsets.
 
-`--tune` scores each ridge and half-life setting on regular-season games instead: fit at Jan 15, Feb 1, Feb 15, and Mar 1, predict the next 14 days. Settings are chosen there, not on the tournament, because 67 tournament games a season are too few to tune on without fitting noise.
+`--tune` scores each setting on regular-season games instead: fit at Nov 25, Dec 10, Dec 25, Jan 10, Jan 15, Feb 1, Feb 15, and Mar 1, then predict the next 14 days. Settings are chosen there, not on the tournament, because 67 tournament games a season are too few to tune on without fitting noise.
 
 Results, 2022–2026, 335 tournament games, current defaults:
 
 | Metric | Value | Coin flip |
 |---|---|---|
-| Favorite won | 71.3% | 50% |
+| Favorite won | 70.7% | 50% |
 | Brier score | 0.186 | 0.250 |
-| Log loss | 0.547 | 0.693 |
+| Log loss | 0.548 | 0.693 |
 | Margin RMSE | 11.9 pts | |
 
-- Predicted win chances match outcomes within 2 percentage points in every calibration bin.
-- Ridge 100 beat the first guess of 250 on the regular-season holdout (2.6 standard errors) and on the tournament (3.1 standard errors).
+- Predicted win chances match outcomes within 3 percentage points in every calibration bin.
+- Without a prior, ridge 100 beat the first guess of 250 on the regular-season holdout (2.6 standard errors) and on the tournament (3.1 standard errors).
 - Recency weighting (`--half-life`) helped slightly on the holdout but hurt on the tournament, so it stays off.
+
+## Preseason priors
+
+Each team starts the season at 80% of its rating from the end of last season, relative to the D1 average. This season's games then pull the team away from that starting point. The pull toward the start is fixed, worth about 4 games of possessions, so its share of the rating fades as games pile up. Teams with no D1 games last season start at average. Tempo works the same way.
+
+This is the same idea KenPom uses early in the season. Without it, a team's December rating rests on about 10 games, which is noisy.
+
+Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared margin error against the no-prior model:
+
+| Games predicted | Games | RMSE without → with prior | Change |
+|---|---|---|---|
+| Early season (cutoffs Nov 25 – Jan 10) | 8,908 | 11.93 → 11.66 | 10 standard errors better |
+| Mid/late season (cutoffs Jan 15 – Mar 1) | 10,268 | 11.17 → 11.11 | about 6 standard errors better |
+| NCAA tournament (not used for tuning) | 268 | 11.73 → 11.71 | no measurable change |
+
+- The best settings form a flat optimum: ridge 300–400 with 70–90% of last season all score within 0.15 of the best.
+- The tournament shows no change, as expected: by March the prior carries little weight.
+- Agreement with KenPom's top 30 in mid-December 2026 rose from a rank correlation of 0.67 to 0.88.
 
 ## Layout
 
@@ -150,6 +169,6 @@ Results, 2022–2026, 335 tournament games, current defaults:
 
 ## Next steps
 
-1. Preseason priors from last season's ratings, for steadier early-season numbers.
-2. Opponent-adjusted Four Factors and style profiles.
+1. Opponent-adjusted Four Factors and style profiles.
+2. Better priors: account for returning minutes and transfers, not just last season's rating.
 3. A Streamlit page for picking matchups during the tournament.

@@ -31,7 +31,14 @@ from . import ratings
 from .matchup import MARGIN_SD
 
 HOLDOUT_CUTOFFS = [(1, 15), (2, 1), (2, 15), (3, 1)]   # (month, day) in the spring
+# Early-season cutoffs, where a preseason prior matters most. Months from
+# August on fall in the calendar year before the season label.
+EARLY_CUTOFFS = [(11, 25), (12, 10), (12, 25), (1, 10)]
 HOLDOUT_DAYS = 14
+
+
+def cutoff_date(season: int, month: int, day: int) -> date:
+    return date(season - 1 if month >= 8 else season, month, day)
 
 
 def first_ncaa_date(con: duckdb.DuckDBPyConnection, season: int) -> date | None:
@@ -128,15 +135,17 @@ def calibration_table(p: pd.DataFrame, bins=(0.5, 0.6, 0.7, 0.8, 0.9, 1.0)) -> p
     return t.reset_index()
 
 
-def tournament(con: duckdb.DuckDBPyConnection, seasons: list[int], lam: float = ratings.EFF_LAMBDA,
-               half_life_days: float | None = None, margin_sd: float = MARGIN_SD) -> pd.DataFrame:
+def tournament(con: duckdb.DuckDBPyConnection, seasons: list[int], lam: float | None = None,
+               half_life_days: float | None = None, margin_sd: float = MARGIN_SD,
+               prior_regress: float | None = None) -> pd.DataFrame:
     """Predict every NCAA tournament game from ratings frozen before the tournament."""
     out = []
     for s in seasons:
         if first_ncaa_date(con, s) is None:
             continue
         cutoff = pre_tournament_date(con, s)
-        f = ratings.fit(con, s, as_of=cutoff, lam=lam, half_life_days=half_life_days)
+        f = ratings.fit(con, s, as_of=cutoff, lam=lam, half_life_days=half_life_days,
+                        prior_regress=prior_regress)
         g = con.execute("SELECT * FROM d1_team_games WHERE season = ? AND tournament = 'NCAA' "
                         "AND team_id < opponent_id", [s]).df()
         out.append(predict_games(f, g, margin_sd))
@@ -145,15 +154,20 @@ def tournament(con: duckdb.DuckDBPyConnection, seasons: list[int], lam: float = 
     return pd.concat(out, ignore_index=True)
 
 
-def holdout(con: duckdb.DuckDBPyConnection, seasons: list[int], lam: float = ratings.EFF_LAMBDA,
+def holdout(con: duckdb.DuckDBPyConnection, seasons: list[int], lam: float | None = None,
             half_life_days: float | None = None, margin_sd: float = MARGIN_SD,
-            cutoffs=HOLDOUT_CUTOFFS, days: int = HOLDOUT_DAYS) -> pd.DataFrame:
+            cutoffs=HOLDOUT_CUTOFFS, days: int = HOLDOUT_DAYS,
+            prior_regress: float | None = None) -> pd.DataFrame:
     """Fit at each cutoff, predict non-NCAA-tournament games in the next `days` days."""
+    if prior_regress is None:
+        prior_regress = ratings.PRIOR_REGRESS
     out = []
     for s in seasons:
+        prior = ratings.preseason_prior(con, s) if prior_regress else None
         for m, d in cutoffs:
-            cutoff = date(s, m, d)
-            f = ratings.fit(con, s, as_of=cutoff, lam=lam, half_life_days=half_life_days)
+            cutoff = cutoff_date(s, m, d)
+            f = ratings.fit(con, s, as_of=cutoff, lam=lam, half_life_days=half_life_days,
+                            prior_regress=prior_regress, prior=prior)
             g = con.execute("""
                 SELECT * FROM d1_team_games
                 WHERE season = ? AND team_id < opponent_id
@@ -161,19 +175,25 @@ def holdout(con: duckdb.DuckDBPyConnection, seasons: list[int], lam: float = rat
                   AND coalesce(tournament, '') <> 'NCAA'
             """, [s, cutoff, cutoff + timedelta(days=days)]).df()
             if not g.empty:
-                out.append(predict_games(f, g, margin_sd))
+                p = predict_games(f, g, margin_sd)
+                p["cutoff"] = cutoff
+                out.append(p)
     return pd.concat(out, ignore_index=True)
 
 
 def tune(con: duckdb.DuckDBPyConnection, seasons: list[int], ridges, half_lives,
-         margin_sd: float = MARGIN_SD) -> pd.DataFrame:
-    """Score every (ridge, half-life) pair on the regular-season holdout.
+         regresses=(None,), margin_sd: float = MARGIN_SD,
+         cutoffs=EARLY_CUTOFFS + HOLDOUT_CUTOFFS) -> pd.DataFrame:
+    """Score every (ridge, half-life, prior regress) setting on the regular-season holdout.
 
     Sorted by margin RMSE, which does not depend on margin_sd.
     """
     rows = []
     for lam in ridges:
         for hl in half_lives:
-            sc = score(holdout(con, seasons, lam=lam, half_life_days=hl, margin_sd=margin_sd))
-            rows.append({"ridge": lam, "half_life": hl, **sc.__dict__})
+            for rg in regresses:
+                sc = score(holdout(con, seasons, lam=lam, half_life_days=hl, margin_sd=margin_sd,
+                                   cutoffs=cutoffs, prior_regress=rg))
+                rows.append({"ridge": lam, "half_life": hl,
+                             "prior": ratings.PRIOR_REGRESS if rg is None else rg, **sc.__dict__})
     return pd.DataFrame(rows).sort_values("rmse").reset_index(drop=True)
