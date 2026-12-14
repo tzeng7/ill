@@ -24,14 +24,18 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
-from . import espn, ingest, players, profile, ratings, schedule
-from .matchup import Side, latest_as_of, predict
+from . import espn, ingest, notes, players, profile, ratings, schedule
+from .matchup import MARGIN_SD, Side, latest_as_of, predict
 
 POWER_CONFS = ["ACC", "Big Ten", "Big 12", "SEC", "Big East"]
 STATIC = Path(__file__).parent / "site_static"
 HISTORY_STEP_DAYS = 7
 HISTORY_FIRST_DAYS = 14      # first history point: this many days into the season
-GAME_DAYS = 7                # upcoming games shown on the Games tab
+GAME_DAYS = 7
+# Points of margin lost per 1.0 of missing minute share (see ncaab.absence; `ncaab absence`).
+# Measured 2026-12-14 on 839 games this season: k = -0.25 +/- 0.95, no reliable effect,
+# so projections ignore missing players. Rerun the measurement as the season grows.
+ABSENCE_K = 0.0                # upcoming games shown on the Games tab
 ROTATION_MIN_MPG = 5.0
 
 
@@ -145,9 +149,55 @@ def _rotation(con, season: int, as_of: date) -> pd.DataFrame:
     """, [season, as_of, season, as_of]).df()
 
 
+BRACKET_SIMS = 20_000
+BRACKETS = Path(__file__).parents[2] / "brackets"     # brackets/<season>.csv (see ncaab.bracket)
+
+
+def bracket_page(con: duckdb.DuckDBPyConnection, season: int, as_of: date,
+                 brackets: Path = BRACKETS) -> dict | None:
+    """Advancement odds for this season's bracket when brackets/<season>.csv exists.
+
+    Before the field is set, last season's bracket instead: the odds the model gave
+    the day before the tournament (ratings refit through that day), with what
+    actually happened. None when neither is available.
+    """
+    from . import backtest, bracket as br
+    path = Path(brackets) / f"{season}.csv"
+    actual = None
+    if path.exists():                   # a bad file raises: fix it rather than publish no bracket
+        b = br.read_csv(path, con, season, as_of)
+        s = br.stored_strengths(con, season, as_of)
+        mode, shown = "current", season
+    else:
+        shown = season - 1
+        try:
+            b, actual = br.from_history(con, shown)
+            s = br.fitted_strengths(ratings.fit(con, shown, as_of=backtest.pre_tournament_date(con, shown)))
+        except (LookupError, ValueError):     # last season's tournament isn't stored
+            return None
+        mode = "past"
+    adv = br.advancement(b, s, BRACKET_SIMS, seed=0)
+    rows = []
+    for r in adv.itertuples():
+        row = {"team_id": int(r.team_id), "team": r.team, "region": r.region, "seed": int(r.seed),
+               "rank": int(r.rank), "adj_em": round(float(r.adj_em), 2),
+               "odds": [round(float(getattr(r, k)), 4) for k in br.ROUNDS]}
+        if actual is not None:
+            row["reached"] = int(actual.get(r.team_id, -1))
+        rows.append(row)
+    return {"mode": mode, "season": shown, "ratings_as_of": s.as_of, "regions": b.regions,
+            "rounds": br.ROUNDS, "sims": BRACKET_SIMS, "teams": rows,
+            "champion": next((t["team"] for t in rows if t.get("reached") == len(br.ROUNDS) - 1), None)}
+
+
 def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime | None = None,
-          injuries: list[dict] | None = None, fetch_espn: bool = True) -> dict:
-    """Write the site to `out`. Returns a small summary for logging."""
+          injuries: list[dict] | None = None, fetch_espn: bool = True,
+          notes_path: Path | None = None, brackets: Path = BRACKETS) -> dict:
+    """Write the site to `out`. Returns a small summary for logging.
+
+    notes_path: the manual injury notes CSV (ncaab.notes). A bad row raises
+    notes.NoteError before anything is written.
+    """
     now = (now or datetime.now(timezone.utc)).replace(tzinfo=None)    # naive UTC, like the tables
     as_of = latest_as_of(con, season)
     fit = con.execute("SELECT avg_eff, avg_tempo, hca, n_games FROM rating_fits WHERE season = ? AND as_of = ?",
@@ -163,7 +213,13 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
     rot = _rotation(con, season, as_of)
     if injuries is None and fetch_espn:
         injuries = espn.fetch()
-    table, _ = profile.adjusted(con, season, as_of)
+    table, mus = profile.adjusted(con, season, as_of)
+    note_rows = notes.load(notes_path, con, season, as_of, now.date()) if notes_path else []
+    note_by = {(n["team_id"], n["key"]): n for n in note_rows}
+    rot_names = {(t, notes._norm(n)): n for t, n in zip(rot["team_id"], rot["name"])}
+    for n in note_rows:
+        n["found"] = (n["team_id"], n["key"]) in rot_names
+        n["player"] = rot_names.get((n["team_id"], n["key"]), n["player"])     # box-score spelling
 
     for col, asc in (("adj_o", False), ("adj_d", True), ("adj_t", False)):
         rt[f"{col}_rank"] = rt[col].rank(ascending=asc, method="min").astype(int)
@@ -187,8 +243,16 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
         })
 
     games = _games(con, season, rt, fit, now, GAME_DAYS)
+    # Who is missing, per team: box-score flags, overridden by your notes for the same player.
     missing = avail[avail["status"].isin(["out", "missed last"])]
-    out_names = missing.groupby("team_id")[["name", "status"]].apply(lambda d: d.to_dict("records"))
+    out_names: dict[int, list[dict]] = {}
+    for m in missing.itertuples():
+        if (m.team_id, notes._norm(m.name)) not in note_by:
+            out_names.setdefault(m.team_id, []).append({"name": m.name, "status": m.status})
+    for n in note_rows:
+        if n["status"] != "available":
+            out_names.setdefault(n["team_id"], []).append(
+                {"name": n["player"], "status": n["status"], "note": n["note"], "listed": True})
     for g in games:
         g["home_out"] = out_names.get(g["home_id"], [])
         g["away_out"] = out_names.get(g["away_id"], [])
@@ -201,9 +265,13 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
         "season": season, "as_of": as_of, "n_games": int(fit["n_games"]),
         "hca_points": round(fit["hca"] * fit["avg_tempo"] / 100 * 2, 1),
         "power_confs": POWER_CONFS,
+        "model": {"avg_eff": fit["avg_eff"], "avg_tempo": fit["avg_tempo"], "hca": fit["hca"],
+                  "margin_sd": MARGIN_SD, "mus": {k: round(float(v), 5) for k, v in mus.items()},
+                  "absence_k": ABSENCE_K},
         "teams": teams, "games": games,
         "availability": av.drop(columns=["conference"]).to_dict("records"),
         "espn_injuries": injuries,          # None = feed unreachable, [] = feed lists nobody
+        "notes": [{k: v for k, v in n.items() if k != "key"} for n in note_rows],
         "schedule_age_days": schedule.age_days(con, season),
     }
     out = Path(out)
@@ -211,6 +279,8 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
         shutil.rmtree(out)
     shutil.copytree(STATIC, out)
     _write(out / "data.json", data)
+    bk = bracket_page(con, season, as_of, brackets)
+    _write(out / "bracket.json", bk)
 
     hist_by = {k: g.sort_values("as_of") for k, g in hist.groupby("team_id")}
     rot_by = {k: g.sort_values("mpg", ascending=False) for k, g in rot.groupby("team_id")}
@@ -228,7 +298,9 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
                                "mpg": round(p.mpg, 1), "ppg": round(p.ppg, 1),
                                "minute_share": round(p.minute_share, 3),
                                "last_played": pd.Timestamp(p.last_played).date(),
-                               "team_games": p.team_games, "status": status.get(p.athlete_id)})
+                               "team_games": p.team_games, "status": status.get(p.athlete_id),
+                               **({"note_status": nt["status"], "note": nt["note"]}
+                                  if (nt := note_by.get((tid, notes._norm(p.name)))) else {})})
         results = con.execute("""
             SELECT start_date::DATE AS date, opponent_id, opponent, is_home, neutral_site, pts, opp_pts
             FROM team_games WHERE season = ? AND team_id = ? AND start_date::DATE <= ?
@@ -248,4 +320,7 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
             "results": res, "rotation": roster,
         })
     return {"teams": len(teams), "games": len(games), "flags": len(avail),
-            "espn": None if injuries is None else len(injuries), "as_of": str(as_of)}
+            "espn": None if injuries is None else len(injuries), "notes": len(note_rows),
+            "bracket": None if bk is None else f"{bk['mode']} {bk['season']}",
+            "notes_unmatched": [f"{n['team']}: {n['player']}" for n in note_rows if not n["found"]],
+            "as_of": str(as_of)}

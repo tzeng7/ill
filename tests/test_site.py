@@ -85,3 +85,16 @@ def test_team_page(con, tmp_path):
     assert status["Out Two"] == "out" and status["Steady"] is None
     assert "Bench" in status                      # 6 mpg: listed (over the 5 mpg floor), not flagged
     assert len(t["results"]) == 12 and t["profile"]["team_id"] == 1
+
+
+def test_bracket_without_a_field_or_past_tournament(con, tmp_path):
+    out, _, strict = build(con, tmp_path)
+    assert strict(out / "bracket.json") is None          # no brackets/2027.csv, no 2026 NCAA games stored
+
+
+def test_bad_bracket_file_fails_the_build(con, tmp_path):
+    (tmp_path / "brackets").mkdir()
+    (tmp_path / "brackets" / "2027.csv").write_text("region,seed,team\nEast,1,T1\nEast,16,Nowhere State\n")
+    with pytest.raises(ValueError, match="2027.csv:3"):
+        site.build(con, 2027, tmp_path / "site", now=NOW, injuries=[], fetch_espn=False,
+                   brackets=tmp_path / "brackets")

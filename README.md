@@ -13,28 +13,47 @@ Data comes from the [CollegeBasketballData API](https://collegebasketballdata.co
 
 ## Dashboard (always on)
 
-A public dashboard on GitHub Pages, rebuilt twice a day by GitHub Actions (`.github/workflows/daily.yml`):
+A public dashboard on GitHub Pages, rebuilt twice a day and on every push to `main` by GitHub Actions (`.github/workflows/daily.yml`):
 
 | Page | What it shows |
 |---|---|
 | Ratings | Every D1 team: AdjEM, AdjO, AdjD, tempo, schedule strength, 7-day rank change, availability flags; an offense-vs-defense chart |
 | Games | The next 7 days, projected at the real venue: score, spread, win probability, and who is missing |
-| Availability | Rotation players who missed recent games or lost minutes |
+| Matchup | Any two teams: projection at their next meeting's venue (or one you pick), each team's strengths and weaknesses, the key battles, and who is missing. Every game row links here |
+| Availability | Your injury notes, then rotation players who missed recent games or lost minutes |
+| Bracket | After Selection Sunday: each team's chance to reach each round. Before it: last season's bracket as the model saw it the day before, next to what happened |
 | Team (click any team) | Rating by week, opponent-adjusted percentiles, rotation with status, upcoming games, recent results |
 
 Each run does this:
 
-1. Restores the database from the Actions cache.
+1. Runs the tests, then restores the database from the Actions cache.
 2. `uv run ncaab daily`: fetches games and player box scores since the last stored game (2-day overlap), refits the ratings, and refreshes the schedule when it is over 3 days old. About 2 API calls a run, plus 5 for a schedule refresh. On the first run (empty cache) it also loads last season: about 45 calls.
 3. Saves the database back to the cache.
-4. `uv run ncaab site --out site`: builds the static site (no API calls).
-5. Publishes `site/` to GitHub Pages.
+4. `uv run ncaab site --out site`: builds the static site (no API calls). A bad row in `injuries.csv` or `brackets/<season>.csv` stops the run here.
+5. `scripts/smoke_site.py`: loads every page in headless Chromium at desktop and phone widths. A JavaScript error, an empty page, or a page wider than a phone screen stops the run.
+6. Publishes `site/` to GitHub Pages. A failed step leaves the live site on its last good version.
 
 **Setup (once):** add the API key as a repository secret, and set Pages to deploy from GitHub Actions. Run the workflow by hand from the Actions tab (or `gh workflow run daily.yml`) to publish right away.
 
 **Preview locally:** `uv run ncaab site`, then `python3 -m http.server 8765 --directory site` and open http://127.0.0.1:8765.
 
 **Availability, not injuries.** The data API has no injury reports. ESPN's public injury feed is checked on every build, but in Dec 2026 it listed no college players at all (59 power-conference rosters, 907 players, zero entries). So availability comes from box scores: a player who does not appear in a box score did not play. A rotation player (15+ minutes a game, 3+ games) is flagged when he missed the team's latest game, missed 2+ in a row, or played under half his usual minutes in each of the last 3. Box scores cannot say why. `uv run ncaab availability [TEAM]` prints the same list.
+
+**Injury notes.** Box scores only show an absence after the game. For news you hear first, edit `injuries.csv` in the repo (on github.com: open the file, click the pencil, commit). The push rebuilds the site in about 3 minutes.
+
+```csv
+team,player,status,note,until
+Illinois,Andrej Stojakovic,questionable,hamstring,2026-12-21
+```
+
+- `status`: `out`, `doubtful`, `questionable`, or `available` (clears a box-score flag for a player who is back).
+- `until`: optional last day the note applies. Past it, the note is ignored, so you never have to clean up.
+- Team names are forgiving. Player names match the box score, ignoring case and punctuation; a name that matches nobody is still shown, with a warning in the build log.
+- The repo is public, so notes are public.
+
+**Missing players and projections.** Projections do not change for missing players. `uv run ncaab absence --start 2026-11-25 --end 2026-12-13` measures the effect on past games (ratings refit before each game day). On 839 games in Dec 2026 it found none: k = -0.25 ± 0.95 points per 1.0 of missing minute share, and the adjustment made out-of-sample error slightly worse (12.01 → 12.06). Weighting by scoring share instead of minutes gave the same answer. Rerun it later in the season; if it reports a reliable effect, set `ABSENCE_K` in `src/ncaab/site.py` and the matchup page applies it.
+
+**Bracket.** On Selection Sunday, add `brackets/2027.csv` (format in the Bracket simulator section) and push.
 
 **Caveats:**
 - The local database and the Actions database count API calls separately. Both draw on the same monthly quota.
@@ -222,6 +241,10 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 ## Tests
 
 `uv run pytest`. The tests use payloads validated against the real `cbbd` models and a fake API, so they need no key.
+
+`tests/test_model_js.py` runs the browser's `model.js` under Node and checks it against the Python model (projection, head-to-head rates, verdicts), so the matchup page and the CLI cannot drift apart.
+
+Browser smoke test of a built site: `uv run --with playwright python scripts/smoke_site.py site` (set `SMOKE_CHROMIUM=/path/to/chrome` to use an installed Chromium).
 
 ## Next steps
 

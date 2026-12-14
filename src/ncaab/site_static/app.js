@@ -77,6 +77,8 @@ async function route() {
     a.classList.toggle("on", a.dataset.route === (page || "ratings")));
   window.scrollTo(0, 0);
   if (page === "team" && arg) return renderTeam(+arg);
+  if (page === "matchup") { const [, , x, y, v] = location.hash.split("/"); return renderMatchup(+x || null, +y || null, v || null); }
+  if (page === "bracket") return renderBracket();
   if (page === "games") return renderGames();
   if (page === "availability") return renderAvailability();
   return renderRatings();
@@ -135,7 +137,7 @@ function renderRatings() {
         t.rank_change == null || t.rank_change === 0 ? "–" : (t.rank_change > 0 ? "▲" : "▼") + Math.abs(t.rank_change)),
       h("td", null, t.out ? h("a", { href: `#/team/${t.id}`, title: "Rotation players who missed the latest game or more" }, t.out) : ""),
     ));
-    tableBox.replaceChildren(h("table", null, h("thead", null, head), h("tbody", null, body)));
+    tableBox.replaceChildren(h("table", { class: "ratings" }, h("thead", null, head), h("tbody", null, body)));
   }
   drawTable();
 
@@ -212,8 +214,8 @@ function scatter(box, teams, hi) {
 // ---------- games ----------
 function gameRow(g, opts = {}) {
   const p = g.projection;
-  const missingText = (list) => [["out", "Out"], ["missed last", "Missed last game"]]
-    .map(([st, label]) => [label, list.filter((x) => x.status === st).map((x) => x.name)])
+  const missingText = (list) => [["out", "Out"], ["doubtful", "Doubtful"], ["questionable", "Questionable"], ["missed last", "Missed last game"]]
+    .map(([st, label]) => [label, list.filter((x) => x.status === st).map((x) => x.name + (x.note ? ` (${x.note})` : ""))])
     .filter(([, names]) => names.length).map(([label, names]) => `${label}: ${names.join(", ")}`).join(" · ");
   const sideLine = (name, id, rank, list) => h("div", null,
     rank ? h("span", { class: "r" }, rank) : "", teamLink(id, name),
@@ -238,21 +240,29 @@ function gameRow(g, opts = {}) {
       sideLine(g.home_team, g.home_id, g.home_rank, g.home_out),
       h("div", { class: "venue" }, [where, g.venue, [g.city, g.state].filter(Boolean).join(", ")].filter(Boolean).join(" · "),
         g.tournament ? ` · ${g.tournament}` : "")),
-    proj, wp);
+    proj, h("div", null, wp, p ? h("a", { class: "small", href: `#/matchup/${g.away_id}/${g.home_id}/${g.neutral_site ? "n" : "b"}` }, "Breakdown") : ""));
 }
 
 function renderGames() {
   const chk = h("label", { class: "chk" }, h("input", { type: "checkbox", checked: state.gamesPower,
     onchange: (e) => { state.gamesPower = e.target.checked; renderGames(); } }), "Power-conference teams only");
-  const games = DATA.games.filter((g) => !state.gamesPower || g.power);
+  const q = (state.gq || "").trim().toLowerCase();
+  const games = DATA.games.filter((g) => (!state.gamesPower || g.power) &&
+    (!q || g.home_team.toLowerCase().includes(q) || g.away_team.toLowerCase().includes(q)));
+  const search = h("input", { type: "search", placeholder: "Find a team", "aria-label": "Find a team", value: state.gq || "" });
+  search.addEventListener("input", (e) => {
+    state.gq = e.target.value; renderGames();
+    const el = app.querySelector('input[type="search"]'); el.focus(); el.setSelectionRange(el.value.length, el.value.length);
+  });
   const byDay = new Map();
   for (const g of games) { if (!byDay.has(g.date_et)) byDay.set(g.date_et, []); byDay.get(g.date_et).push(g); }
   const sections = [...byDay].map(([day, gs]) => h("section", null, h("h2", null, day), gs.map((g) => gameRow(g))));
   app.replaceChildren(
     h("h1", null, "Upcoming games"),
     h("p", { class: "sub" }, `Next 7 days, projected at each game's venue. Home court is worth about ${DATA.hca_points} points.`),
-    h("div", { class: "filters" }, chk),
-    sections.length ? h("div", null, sections) : h("p", { class: "muted" }, "No games scheduled in the next 7 days."));
+    h("div", { class: "filters" }, search, chk),
+    sections.length ? h("div", null, sections)
+      : h("p", { class: "muted" }, q ? "No games for that team in the next 7 days." : "No games scheduled in the next 7 days."));
 }
 
 // ---------- availability ----------
@@ -269,7 +279,13 @@ function renderAvailability() {
     h("p", { class: "sub" }, "Rotation players (15+ minutes a game) who are missing from recent box scores or losing minutes. " +
       "Box scores don't say why a player sat."),
     h("div", { class: "filters" }, chk),
-    h("section", { class: "scroll" }, rows.length ? h("table", null,
+    DATA.notes && DATA.notes.length ? h("section", { class: "scroll" }, h("h2", null, "Injury notes"),
+      h("table", null, h("thead", null, h("tr", null, ["Team", "Player", "Status", "Note", "Until"].map((c) => h("th", { class: "l", scope: "col" }, c)))),
+        h("tbody", null, DATA.notes.map((x) => h("tr", null,
+          h("td", { class: "l" }, teamLink(x.team_id, x.team)), h("td", { class: "l" }, x.player),
+          h("td", { class: "l" }, x.status[0].toUpperCase() + x.status.slice(1)),
+          h("td", { class: "l wrap" }, x.note || ""), h("td", { class: "l" }, x.until || "")))))) : "",
+    h("section", { class: "scroll" }, DATA.notes && DATA.notes.length ? h("h2", null, "From box scores") : "", rows.length ? h("table", { class: "avail" },
       h("thead", null, h("tr", null, heads.map(([c, tip], i) => h("th", { class: i < 3 ? "l" : "", scope: "col", title: tip }, c)))),
       h("tbody", null, rows.map((a) => h("tr", null,
         h("td", { class: "l" }, a.rank ? h("span", { class: "rk" }, a.rank) : "", " ", teamLink(a.team_id, a.team)),
@@ -280,6 +296,166 @@ function renderAvailability() {
       h("table", null, h("thead", null, h("tr", null, ["Team", "Player", "Status", "Note", "Date"].map((c) => h("th", { class: "l" }, c)))),
         h("tbody", null, espn.map((x) => h("tr", null, [x.team, x.player, x.status, x.detail, x.date]
           .map((v) => h("td", { class: "l wrap" }, v ?? ""))))))) : "");
+}
+
+// ---------- matchup ----------
+const teamCache = new Map();
+async function loadTeam(id) {
+  if (!teamCache.has(id)) {
+    const r = await fetch(`teams/${id}.json`, { cache: "no-cache" });
+    if (!r.ok) throw new Error(`team ${id} not found`);
+    teamCache.set(id, await r.json());
+  }
+  return teamCache.get(id);
+}
+function findTeamByName(q) {
+  const n = q.trim().toLowerCase();
+  if (!n) return null;
+  return DATA.teams.find((t) => t.team.toLowerCase() === n)
+    || DATA.teams.find((t) => t.team.toLowerCase().startsWith(n))
+    || DATA.teams.find((t) => t.team.toLowerCase().includes(n)) || null;
+}
+const fmtRate = (x) => (x * 100).toFixed(1) + "%";
+// Notes override box-score flags for the same player ("available" clears a flag).
+const missingOf = (t) => t.rotation.filter((x) => x.note_status ? x.note_status !== "available" : x.status === "out" || x.status === "missed last");
+const isOut = (x) => x.note_status ? x.note_status === "out" : x.status === "out";
+
+async function renderMatchup(aId, bId, venue) {
+  const list = h("datalist", { id: "teamlist" }, DATA.teams.map((t) => h("option", { value: t.team })));
+  const pick = (cur, label) => h("input", { type: "search", list: "teamlist", placeholder: label, "aria-label": label,
+    value: cur ? DATA.teams.find((t) => t.id === cur)?.team || "" : "" });
+  const inA = pick(aId, "First team"), inB = pick(bId, "Second team");
+  const venueSel = h("select", { "aria-label": "Venue" });
+  const go = (v) => {
+    const a = findTeamByName(inA.value), b = findTeamByName(inB.value);
+    if (a && b && a.id !== b.id) location.hash = `#/matchup/${a.id}/${b.id}${v ? "/" + v : ""}`;
+  };
+  inA.addEventListener("change", () => go()); inB.addEventListener("change", () => go());
+  venueSel.addEventListener("change", (e) => go(e.target.value));
+  const body = h("div");
+  app.replaceChildren(h("h1", null, "Matchup"),
+    h("p", { class: "sub" }, "Pick two teams. The projection uses the venue of their next scheduled game unless you choose one."),
+    h("div", { class: "filters" }, inA, h("span", { class: "muted" }, "vs"), inB, venueSel, list), body);
+  if (!aId || !bId) { venueSel.hidden = true; body.append(h("p", { class: "muted" }, "Choose two teams to compare.")); return; }
+
+  body.append(h("p", { class: "muted" }, "Loading…"));
+  const [A, B] = await Promise.all([loadTeam(aId), loadTeam(bId)]);
+  const M = DATA.model;
+  const game = A.upcoming.find((g) => g.home_id === bId || g.away_id === bId);
+  if (!venue) venue = !game ? "n" : game.neutral_site ? "n" : game.home_id === aId ? "a" : "b";
+  for (const [v, l] of [["n", "Neutral site"], ["a", `At ${A.team}`], ["b", `At ${B.team}`]])
+    venueSel.append(h("option", { value: v, selected: v === venue }, l));
+  const siteA = venue === "a" ? 1 : venue === "b" ? -1 : 0;
+
+  const p = Model.predict(A, B, M, siteA);
+  const missA = missingOf(A), missB = missingOf(B);
+  const shiftA = Model.absenceShift(missA.filter(isOut), M);
+  const shiftB = Model.absenceShift(missB.filter(isOut), M);
+  const adj = shiftA || shiftB ? Model.predict(A, B, M, siteA, shiftA, shiftB) : null;
+  const line = (q) => {
+    const fav = q.margin >= 0 ? A.team : B.team, prob = q.margin >= 0 ? q.winA : 1 - q.winA;
+    return { fav, prob, text: `${fav} by ${Math.abs(q.margin).toFixed(1)}` };
+  };
+  const L = line(p);
+  const gameLine = game ? `${game.date_et}, ${game.time_et}: ${[game.venue, [game.city, game.state].filter(Boolean).join(", ")].filter(Boolean).join(", ")}` +
+    (game.neutral_site ? " (neutral site)" : "") : "No game between these teams is scheduled.";
+
+  const sideSummary = (T) => h("div", null,
+    h("h2", null, teamLink(T.id, T.team), h("span", { class: "rk" }, `#${T.rank}`)),
+    h("p", { class: "muted" }, `${confName(T.conf)} · ${T.record} · AdjEM ${signed(T.adj_em, 1)} · ` +
+      `O ${T.adj_o.toFixed(1)} (#${T.adj_o_rank}) · D ${T.adj_d.toFixed(1)} (#${T.adj_d_rank}) · Tempo ${T.adj_t.toFixed(1)}`),
+    h("dl", { class: "sw" },
+      T.profile.strengths.length ? [h("dt", null, "Strengths"), h("dd", null, T.profile.strengths.map((x) => `${x.label} (${x.side === "offense" ? "O" : "D"})`).join(", "))] : "",
+      T.profile.weaknesses.length ? [h("dt", null, "Weaknesses"), h("dd", null, T.profile.weaknesses.map((x) => `${x.label} (${x.side === "offense" ? "O" : "D"})`).join(", "))] : ""));
+
+  const rows = Model.headToHead(A.profile, B.profile, M.mus);
+  const name = (id) => (id === A.id ? A.team : B.team);
+  const edge = (r) => {
+    if (r.style) return r.expected > r.d1_average ? "more than usual" : "less than usual";
+    const lowerGood = r.key === "tov_pct" || r.key === "stl_rate" || r.key === "blk_rate";
+    const gap = (r.expected - r.d1_average) * 100 * (lowerGood ? -1 : 1);   // + = good for the offense
+    if (Math.abs(gap) < 0.5) return "Even";
+    return `${name(gap > 0 ? r.offense_team_id : r.defense_team_id)} (${Math.abs(gap).toFixed(1)} pts vs avg)`;
+  };
+  const battleRow = (r) => h("tr", null,
+    h("td", { class: "l" }, h("b", null, r.label), h("div", { class: "muted small" }, `${name(r.offense_team_id)} offense vs ${name(r.defense_team_id)} defense`)),
+    h("td", null, r.off_pctile), h("td", null, r.def_pctile),
+    h("td", null, fmtRate(r.expected), h("div", { class: "muted small" }, `D1 ${fmtRate(r.d1_average)}`)),
+    h("td", { class: "l" }, r.style ? h("span", { class: "muted" }, r.verdict) : r.verdict),
+    h("td", { class: "l" }, edge(r)));
+  const head = h("thead", null, h("tr", null, ["Battle", "Off. pct", "Def. pct", "Expected", "Type", "Edge"]
+    .map((c, i) => h("th", { class: i === 0 || i > 3 ? "l" : "", scope: "col" }, c))));
+  const key = rows.filter((r) => !r.style).sort((x, y) => Model.leverage(y) - Model.leverage(x)).slice(0, 6);
+  const missingBlock = (T, list) => list.length ? h("p", null, h("b", null, T.team + ": "),
+    list.map((x) => `${x.name} (${x.note_status ? x.note_status + (x.note ? ", " + x.note : "") : STATUS[x.status]?.label.toLowerCase() || x.status}, ${pct(x.minute_share)} of minutes)`).join("; ")) : "";
+
+  body.replaceChildren(
+    h("section", null,
+      h("p", { class: "muted" }, gameLine),
+      h("div", { class: "proj-head" }, `${A.team} ${p.ptsA.toFixed(0)}, ${B.team} ${p.ptsB.toFixed(0)}`),
+      h("p", null, h("b", null, `${L.text} · ${pct(L.prob)} to win`),
+        h("span", { class: "muted" }, ` · total ${(p.ptsA + p.ptsB).toFixed(0)} · ${p.poss.toFixed(0)} possessions`)),
+      h("div", { class: "wp wide", role: "img", "aria-label": `${L.fav} win probability ${pct(L.prob)}` },
+        h("span", { style: `width:${(L.prob * 100).toFixed(1)}%` })),
+      adj ? h("p", null, `With players listed as out: `, h("b", null, `${line(adj).text} · ${pct(line(adj).prob)}`)) : ""),
+    h("section", { class: "grid2" }, sideSummary(A), sideSummary(B)),
+    h("section", { class: "scroll" }, h("h2", null, "Key battles"),
+      h("p", { class: "sub" }, "Where one side's strength meets the other's weakness, or two strengths collide. " +
+        "Expected is the model's rate for this game; percentiles are across D1 (100 = best for that side)."),
+      h("table", { class: "battles" }, head, h("tbody", null, key.map(battleRow))),
+      h("details", null, h("summary", null, "All battles"),
+        h("table", null, head.cloneNode(true), h("tbody", null, rows.map(battleRow))))),
+    missA.length || missB.length ? h("section", null, h("h2", null, "Missing players"),
+      missingBlock(A, missA), missingBlock(B, missB)) : "",
+  );
+}
+
+// ---------- bracket ----------
+let BRACKET;
+async function renderBracket() {
+  if (BRACKET === undefined) {
+    const r = await fetch("bracket.json", { cache: "no-cache" });
+    BRACKET = r.ok ? await r.json() : null;
+  }
+  const B = BRACKET;
+  if (!B) {
+    app.replaceChildren(h("h1", null, "Bracket"), h("p", { class: "muted" }, "No bracket yet. It appears here once the field is set."));
+    return;
+  }
+  const past = B.mode === "past";
+  const LABEL = { R32: "R32", S16: "Sweet 16", E8: "Elite 8", F4: "Final 4", Final: "Final", Champ: "Champion" };
+  const RESULT = ["Lost in R64", "Lost in R32", "Lost in Sweet 16", "Lost in Elite 8", "Lost in Final 4", "Lost in final", "Champion"];
+  const sel = h("select", { "aria-label": "Region" }, h("option", { value: "" }, "All regions"),
+    B.regions.map((r) => h("option", { value: r, selected: state.region === r }, r)));
+  sel.addEventListener("change", (e) => { state.region = e.target.value; renderBracket(); });
+  const shown = B.rounds.slice(1);                    // R64 is 100% for everyone but First Four teams
+  const rows = B.teams.filter((t) => !state.region || t.region === state.region);
+  const cell = (t, k) => {
+    const p = t.odds[k];
+    const reached = past && t.reached >= k;
+    return h("td", { class: reached ? "hit" : "" }, p >= 0.995 ? ">99%" : p < 0.001 ? "–" : p < 0.01 ? "<1%" : pct(p));
+  };
+  app.replaceChildren(
+    h("h1", null, past ? `${B.season} tournament: how the model saw it` : `${B.season} tournament`),
+    h("p", { class: "sub" }, past
+      ? `Chance to reach each round, from ratings through ${B.ratings_as_of} (the day before the tournament). ` +
+        `Bold cells are rounds the team actually reached. ${B.champion ? B.champion + " won it." : ""} ` +
+        `This season's bracket replaces this page after Selection Sunday.`
+      : `Chance to reach each round, from ratings through ${B.ratings_as_of}. ${B.sims.toLocaleString()} simulated tournaments.`),
+    h("div", { class: "filters" }, sel),
+    h("section", { class: "scroll" }, h("table", { class: "bracket" },
+      h("thead", null, h("tr", null,
+        h("th", { class: "l", scope: "col" }, "Seed"), h("th", { class: "l", scope: "col" }, "Team"),
+        h("th", { class: "l", scope: "col" }, "Region"),
+        shown.map((k) => h("th", { scope: "col" }, LABEL[k])),
+        past ? h("th", { class: "l", scope: "col" }, "Result") : "")),
+      h("tbody", null, rows.map((t) => h("tr", null,
+        h("td", { class: "l" }, t.seed), h("td", { class: "l" }, h("span", { class: "rk" }, t.rank), " ",
+          past ? t.team : teamLink(t.team_id, t.team)),
+        h("td", { class: "l" }, t.region),
+        shown.map((k) => cell(t, B.rounds.indexOf(k))),
+        past ? h("td", { class: "l" }, t.reached < 0 ? "Lost in First Four" : RESULT[t.reached]) : ""))))),
+  );
 }
 
 // ---------- team ----------
@@ -313,7 +489,7 @@ async function renderTeam(id) {
       return h("tr", null, h("td", { class: "l" }, (o || d).label), rate(o), bar(o), rate(d), bar(d));
     })));
 
-  const rot = t.rotation.length ? h("table", null,
+  const rot = t.rotation.length ? h("table", { class: "rotation" },
     h("thead", null, h("tr", null, ["Player", "Pos", "GP", "GS", "Min", "Pts", "Min %", "Last", "Status"]
       .map((c, i) => h("th", { class: i < 2 || i === 8 ? "l" : "", scope: "col" }, c)))),
     h("tbody", null, t.rotation.map((x) => h("tr", null,
@@ -345,7 +521,8 @@ async function renderTeam(id) {
   app.replaceChildren(
     h("p", { class: "muted" }, h("a", { href: "#/" }, "← Ratings")),
     h("h1", null, t.team),
-    h("p", { class: "sub" }, `${confName(t.conf)} · ${t.record} overall · ${p.record_vs_d1} vs D1 · ${p.vs_top50} vs top 50`),
+    h("p", { class: "sub" }, `${confName(t.conf)} · ${t.record} overall · ${p.record_vs_d1} vs D1 · ${p.vs_top50} vs top 50 · `,
+      h("a", { href: `#/matchup/${t.id}` }, "Compare with another team")),
     h("div", { class: "stat-tiles" }, tile(`#${t.rank}`, "Rank"), tile(signed(t.adj_em, 1), "AdjEM"),
       tile(h("span", null, t.adj_o.toFixed(1), rkT(t.adj_o_rank)), "Offense"),
       tile(h("span", null, t.adj_d.toFixed(1), rkT(t.adj_d_rank)), "Defense"),

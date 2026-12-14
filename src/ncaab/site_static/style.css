@@ -113,3 +113,25 @@ tbody tr:hover { background: var(--page); }
 @media (max-width: 820px) { .game { grid-template-columns: 1fr 1fr; } .game .when { grid-column: 1 / -1; } }
 details summary { cursor: pointer; color: var(--ink-2); font-size: 13px; margin-top: 8px; }
 footer { max-width: 1120px; margin: 0 auto; padding: 0 24px 40px; color: var(--ink-2); font-size: 12px; }
+
+.small { font-size: 12px; }
+.proj-head { font-size: 28px; font-weight: 650; margin: 4px 0; }
+.wp.wide { max-width: 420px; height: 10px; }
+table.battles td { vertical-align: top; }
+table.bracket td.hit { font-weight: 650; color: var(--ink); }
+table.bracket td { color: var(--ink-2); }
+
+/* Phones: drop secondary columns so the main tables fit without sideways scrolling. */
+@media (max-width: 600px) {
+  table.ratings :is(th, td):is(:nth-child(3), :nth-child(8), :nth-child(9), :nth-child(10)),
+  table.rotation :is(th, td):is(:nth-child(2), :nth-child(4), :nth-child(8)),
+  table.avail :is(th, td):is(:nth-child(6), :nth-child(7), :nth-child(8)),
+  table.bracket :is(th, td):is(:nth-child(3), :nth-child(4)) { display: none; }
+}
+/* Phones: the nav gets its own full-width row and scrolls sideways if it still doesn't fit. */
+@media (max-width: 600px) {
+  .top { flex-wrap: wrap; row-gap: 4px; }
+  nav { order: 3; flex-basis: 100%; overflow-x: auto; gap: 0; margin: 0 -6px; }
+  nav a { padding: 6px 8px; white-space: nowrap; }
+  .updated { margin-left: auto; }
+}

@@ -125,6 +125,21 @@ def cmd_availability(args) -> None:
     print(a[cols].to_string(index=False))
 
 
+def cmd_absence(args) -> None:
+    from ncaab import absence
+    con = db.connect()
+    r = absence.measure(con, args.season, args.start, args.end)
+    con.close()
+    print(f"season {args.season}, games {args.start} to {args.end}, ratings refit before each game day")
+    print(f"games scored: {r.n_games}; with a missing rotation player on either side: {r.n_with_absence}")
+    print(f"k = {r.k:+.2f} +/- {r.se:.2f} points of margin lost per 1.0 of missing minute share")
+    print(f"error on games with an absence: {r.rmse_base:.2f} model alone, {r.rmse_adjusted:.2f} adjusted (out of sample)")
+    if r.k > 2 * r.se and r.rmse_adjusted < r.rmse_base:
+        print(f"-> the effect is real here: set ABSENCE_K = {r.k:.1f} in src/ncaab/site.py")
+    else:
+        print("-> no reliable effect: keep ABSENCE_K = 0 (projections ignore missing players)")
+
+
 def cmd_site(args) -> None:
     from ncaab import site
     con = db.connect()
@@ -135,11 +150,22 @@ def cmd_site(args) -> None:
             sys.exit("error: no ratings stored; run `ncaab daily` or `ncaab ratings` first")
         print(f"no ratings for season {season} yet; building season {latest}", file=sys.stderr)
         season = latest
-    s = site.build(con, season, Path(args.out), fetch_espn=not args.no_espn)
-    con.close()
+    from ncaab import notes
+    try:
+        s = site.build(con, season, Path(args.out), fetch_espn=not args.no_espn, notes_path=Path(args.notes))
+    except notes.NoteError as e:
+        sys.exit(f"error in injury notes: {e}")
+    except ValueError as e:
+        sys.exit(f"error in bracket file: {e}")
+    finally:
+        con.close()
     espn = "unreachable" if s["espn"] is None else f"{s['espn']} listed"
     print(f"site -> {args.out}: {s['teams']} teams, {s['games']} games in the next {site.GAME_DAYS} days, "
-          f"{s['flags']} availability flags, ESPN injuries {espn}, ratings as of {s['as_of']}")
+          f"{s['flags']} availability flags, {s['notes']} injury notes, ESPN injuries {espn}, "
+          f"bracket {s['bracket'] or 'none'}, "
+          f"ratings as of {s['as_of']}")
+    for u in s["notes_unmatched"]:
+        print(f"warning: injury note for a player not in the box scores: {u}", file=sys.stderr)
 
 
 def cmd_daily(args) -> None:
@@ -511,6 +537,12 @@ def main(argv: list[str] | None = None) -> None:
     av.add_argument("--all", action="store_true", help="every conference, not just the power five")
     av.set_defaults(fn=cmd_availability)
 
+    ab = sub.add_parser("absence", help="measure how much missing players move the margin (no API calls)")
+    ab.add_argument("--season", type=int, default=current_season())
+    ab.add_argument("--start", type=date.fromisoformat, required=True, help="first game day, YYYY-MM-DD")
+    ab.add_argument("--end", type=date.fromisoformat, required=True)
+    ab.set_defaults(fn=cmd_absence)
+
     dl = sub.add_parser("daily", help="update games, players, ratings, schedule (for the dashboard job)")
     dl.add_argument("--season", type=int, default=current_season())
     dl.add_argument("--force", action="store_true")
@@ -520,6 +552,7 @@ def main(argv: list[str] | None = None) -> None:
     st.add_argument("--season", type=int, default=current_season())
     st.add_argument("--out", default="site")
     st.add_argument("--no-espn", action="store_true", help="skip the ESPN injury feed")
+    st.add_argument("--notes", default="injuries.csv", help="manual injury notes (see ncaab.notes)")
     st.set_defaults(fn=cmd_site)
 
     sc = sub.add_parser("schedule", help="a team's upcoming games")

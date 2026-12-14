@@ -1,6 +1,6 @@
 # Update the data and publish the dashboard to GitHub Pages.
 #
-# Runs twice a day: early morning ET (after late West Coast games are final) and mid-afternoon
+# Runs on every push to main, and twice a day: early morning ET (after late West Coast games are final) and mid-afternoon
 # ET (before the evening tip-offs). Each run costs about 2 API calls, plus about 5 when the
 # stored schedule is over 3 days old. The first run (no cached database) loads last season
 # and this season from scratch: about 45 calls.
@@ -9,6 +9,8 @@
 name: Daily update
 
 on:
+  push:
+    branches: [main]         # code changes and injuries.csv edits publish right away
   schedule:
     - cron: "0 11 * * *"     # 6 AM ET (7 AM during daylight time)
     - cron: "0 20 * * *"     # 3 PM ET (4 PM during daylight time)
@@ -36,6 +38,9 @@ jobs:
       - name: Install
         run: uv sync --frozen
 
+      - name: Tests
+        run: uv run pytest -q
+
       # The database lives in the Actions cache between runs. A new key each run, restored
       # by prefix, keeps the newest copy. If the cache is ever evicted, `ncaab daily`
       # rebuilds it from the API.
@@ -59,6 +64,13 @@ jobs:
 
       - name: Build site
         run: uv run ncaab site --out site
+
+      # Load every page in a headless browser. A JavaScript error, an empty page, or a page
+      # wider than a phone screen stops the deploy, so the live site keeps its last good version.
+      - name: Browser smoke test
+        run: |
+          uv run --with playwright python -m playwright install --with-deps chromium
+          uv run --with playwright python scripts/smoke_site.py site
 
       - uses: actions/configure-pages@v5
 

@@ -93,3 +93,15 @@ def test_availability_as_of_ignores_later_games(con):
     a = players.availability(con, 2027, as_of=date(2026, 12, 4)).set_index("name")
     assert "Out Two" not in a.index                       # had played every game through Dec 4
     assert a.loc["Gone Early", "status"] == "missed last"
+
+
+def test_missing_shares_counts_absent_rotation_players(con):
+    from ncaab import absence
+    players.store(con, [b.to_dict() for b in season()])
+    m = absence.missing_shares(con, 2027, date(2026, 12, 6))
+    gm = con.execute("SELECT sum(g) FROM (SELECT DISTINCT game_id, coalesce(game_minutes, 40) g "
+                     "FROM player_games WHERE start_date < '2026-12-06')").fetchall()[0][0]
+    # Rotation before Dec 6 (15+ min/g over 5 games): Steady, Out Two, Missed Last, Cut.
+    # Absent on Dec 6: Out Two (100 min) and Missed Last (100 min). Bench, Newcomer and
+    # Gone Early are under 15 min/g, so their absences don't count.
+    assert m.to_dict("records") == [{"game_id": 6, "team_id": 1, "missing": pytest.approx(200 / gm)}]
