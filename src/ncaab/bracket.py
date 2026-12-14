@@ -109,6 +109,7 @@ class Strengths:
     avg_eff: float
     avg_tempo: float
     as_of: date
+    line: pd.Series | None = None   # team_id -> line rating (ncaab.lineratings); blended when set
 
 
 def stored_strengths(con: duckdb.DuckDBPyConnection, season: int, as_of: date | None = None) -> Strengths:
@@ -129,12 +130,24 @@ def fitted_strengths(f) -> Strengths:
 
 
 def win_matrix(s: Strengths, team_ids, margin_sd: float = MARGIN_SD) -> np.ndarray:
-    """P[i, j] = probability team i beats team j at a neutral site."""
+    """P[i, j] = probability team i beats team j at a neutral site.
+
+    With line ratings (s.line), each margin is averaged with the line-rating gap
+    and BLEND_SD replaces margin_sd; a pair with a team lacking a line rating
+    keeps the stats margin.
+    """
+    from . import lineratings
     r = s.ratings.loc[list(team_ids)]
     o, d, t = (r[c].to_numpy() for c in ("adj_o", "adj_d", "adj_t"))
     poss = t[:, None] + t[None, :] - s.avg_tempo
     margin = (o[:, None] + d[None, :] - o[None, :] - d[:, None]) * poss / 100
-    return 0.5 * np.vectorize(math.erfc)(-margin / margin_sd / math.sqrt(2))
+    if s.line is None:
+        return 0.5 * np.vectorize(math.erfc)(-margin / margin_sd / math.sqrt(2))
+    lr = s.line.reindex(list(team_ids)).to_numpy(dtype=float)
+    gap = lr[:, None] - lr[None, :]
+    w = lineratings.WEIGHT
+    margin = np.where(np.isnan(gap), margin, (1 - w) * margin + w * np.nan_to_num(gap))
+    return 0.5 * np.vectorize(math.erfc)(-margin / lineratings.BLEND_SD / math.sqrt(2))
 
 
 # --- Simulation --------------------------------------------------------------

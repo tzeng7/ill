@@ -119,3 +119,36 @@ def test_stored_pinnacle_odds_reach_game_rows(con, tmp_path):
     team0 = strict(out / "teams" / "0.json")
     assert team0["upcoming"][0]["odds"]["spread"] == 2.5
     assert summary["odds"] == "off"
+
+
+def test_projections_average_in_line_ratings_when_lines_exist(con, tmp_path):
+    from ncaab import lineratings
+    g = con.execute("SELECT game_id, season, start_date, team_id, opponent_id, pts - opp_pts AS m "
+                    "FROM d1_team_games WHERE is_home").df()
+    lines = pd.DataFrame({"game_id": g.game_id, "provider": "book", "season": g.season, "start_date": g.start_date,
+                          "home_team_id": g.team_id, "away_team_id": g.opponent_id, "spread": -g.m * 0.5})
+    con.register("ln", lines)
+    con.execute("INSERT INTO lines BY NAME SELECT * FROM ln")
+    out, summary, strict = build(con, tmp_path)
+    assert summary["line_games"] == len(lines)
+    as_of = matchup.latest_as_of(con, 2027)
+    lf = lineratings.fit(con, 2027, as_of)
+    p = {x["game_id"]: x for x in strict(out / "data.json")["games"]}[9001]["projection"]
+    line = lineratings.line_margin(lf, 0, 1, neutral=False)
+    assert p["line_margin"] == pytest.approx(line, abs=0.051)
+    assert p["margin"] == pytest.approx((p["stats_margin"] + line) / 2, abs=0.06)
+    assert p["home_win"] == pytest.approx(lineratings.win_prob(p["margin"]), abs=0.003)
+    assert p["home_pts"] - p["away_pts"] == pytest.approx(p["margin"], abs=0.11)
+    data = strict(out / "data.json")
+    assert data["model"]["blend_sd"] == lineratings.BLEND_SD
+    assert all(t["lr"] is not None for t in data["teams"])
+
+
+def test_assets_are_versioned_by_content(con, tmp_path):
+    import hashlib
+    out, _, _ = build(con, tmp_path)
+    page = (out / "index.html").read_text()
+    for name in site.ASSETS:
+        v = hashlib.sha256((out / name).read_bytes()).hexdigest()[:10]
+        assert f"{name}?v={v}" in page
+    assert 'src="app.js"' not in page and 'href="style.css"' not in page

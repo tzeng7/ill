@@ -28,6 +28,9 @@ function s(tag, attrs, ...kids) {
 }
 const signed = (x, d = 1) => (x > 0 ? "+" : x < 0 ? "−" : "") + Math.abs(x).toFixed(d);
 const pct = (x) => Math.round(x * 100) + "%";
+// What the projections are, in one sentence (the line ratings exist once betting lines are stored).
+const blendNote = () => DATA.model.line_hca != null
+  ? "Projections average this site's stats model with team ratings fitted to past betting lines." : "";
 // Betting lines: American price, points, and the favorite's spread from the home team's line.
 const price = (x) => (x == null ? "—" : (x > 0 ? "+" : "−") + Math.abs(Math.round(x)));
 const pts = (x) => (Number.isInteger(x) ? x.toFixed(0) : x.toFixed(1));
@@ -272,7 +275,7 @@ function renderGames() {
   const sections = [...byDay].map(([day, gs]) => h("section", null, h("h2", null, day), gs.map((g) => gameRow(g))));
   app.replaceChildren(
     h("h1", null, "Upcoming games"),
-    h("p", { class: "sub" }, `Next 7 days, projected at each game's venue. Home court is worth about ${DATA.hca_points} points.` +
+    h("p", { class: "sub" }, `Next 7 days, projected at each game's venue. ${blendNote()} Home court is worth about ${DATA.hca_points} points.` +
       (linesTime() ? ` Pinnacle lines as of ${linesTime()}; Pinnacle posts most college lines on game day.` : "")),
     h("div", { class: "filters" }, search, chk),
     sections.length ? h("div", null, sections)
@@ -348,7 +351,7 @@ async function renderMatchup(aId, bId, venue) {
   venueSel.addEventListener("change", (e) => go(e.target.value));
   const body = h("div");
   app.replaceChildren(h("h1", null, "Matchup"),
-    h("p", { class: "sub" }, "Pick two teams. The projection uses the venue of their next scheduled game unless you choose one."),
+    h("p", { class: "sub" }, "Pick two teams. The projection uses the venue of their next scheduled game unless you choose one. " + blendNote()),
     h("div", { class: "filters" }, inA, h("span", { class: "muted" }, "vs"), inB, venueSel, list), body);
   if (!aId || !bId) { venueSel.hidden = true; body.append(h("p", { class: "muted" }, "Choose two teams to compare.")); return; }
 
@@ -361,11 +364,11 @@ async function renderMatchup(aId, bId, venue) {
     venueSel.append(h("option", { value: v, selected: v === venue }, l));
   const siteA = venue === "a" ? 1 : venue === "b" ? -1 : 0;
 
-  const p = Model.predict(A, B, M, siteA);
+  const p = Model.project(A, B, M, siteA);
   const missA = missingOf(A), missB = missingOf(B);
   const shiftA = Model.absenceShift(missA.filter(isOut), M);
   const shiftB = Model.absenceShift(missB.filter(isOut), M);
-  const adj = shiftA || shiftB ? Model.predict(A, B, M, siteA, shiftA, shiftB) : null;
+  const adj = shiftA || shiftB ? Model.project(A, B, M, siteA, shiftA, shiftB) : null;
   const line = (q) => {
     const fav = q.margin >= 0 ? A.team : B.team, prob = q.margin >= 0 ? q.winA : 1 - q.winA;
     return { fav, prob, text: `${fav} by ${Math.abs(q.margin).toFixed(1)}` };
@@ -403,7 +406,7 @@ async function renderMatchup(aId, bId, venue) {
   let linesBlock = "";
   if (game && game.odds) {
     const o = game.odds, aHome = game.home_id === aId;
-    const q = Model.predict(A, B, M, game.neutral_site ? 0 : aHome ? 1 : -1);       // at the real venue
+    const q = Model.project(A, B, M, game.neutral_site ? 0 : aHome ? 1 : -1);       // at the real venue
     const home = aHome ? A.team : B.team, away = aHome ? B.team : A.team;
     const aPrice = (hp, ap) => `${A.team} ${price(aHome ? hp : ap)} · ${B.team} ${price(aHome ? ap : hp)}`;
     const winA = o.home_win == null ? null : aHome ? o.home_win : 1 - o.home_win;
@@ -412,10 +415,10 @@ async function renderMatchup(aId, bId, venue) {
       h("td", { class: "l" }, line ?? "—", prices ? h("div", { class: "muted small" }, prices) : ""),
       h("td", { class: "l" }, model));
     linesBlock = h("section", { class: "scroll" }, h("h2", null, "Betting lines"),
-      h("p", { class: "sub" }, `Pinnacle, as of ${linesTime()}. The model column is this model at the scheduled venue. ` +
-        "In 2022–26 tests the closing line was more accurate than this model (spread error 11.2 vs 11.5 points)."),
+      h("p", { class: "sub" }, `Pinnacle, as of ${linesTime()}. "Ours" is this site's projection at the scheduled venue. ` +
+        "In 2025–26 tests the closing line was still more accurate (spread error 11.2 vs 11.4 points)."),
       h("table", { class: "lines" },
-        h("thead", null, h("tr", null, ["", "Pinnacle", "Model"].map((c) => h("th", { class: "l", scope: "col" }, c)))),
+        h("thead", null, h("tr", null, ["", "Pinnacle", "Ours"].map((c) => h("th", { class: "l", scope: "col" }, c)))),
         h("tbody", null,
           r("Spread", favSpread(o, home, away), o.spread == null ? "" : aPrice(o.spread_home_price, o.spread_away_price),
             `${q.margin >= 0 ? A.team : B.team} by ${Math.abs(q.margin).toFixed(1)}`),
@@ -477,9 +480,12 @@ async function renderBracket() {
     h("h1", null, past ? `${B.season} tournament: how the model saw it` : `${B.season} tournament`),
     h("p", { class: "sub" }, past
       ? `Chance to reach each round, from ratings through ${B.ratings_as_of} (the day before the tournament). ` +
+        (B.line_ratings ? "Game odds average the stats model with ratings fitted to betting lines. " : "") +
         `Bold cells are rounds the team actually reached. ${B.champion ? B.champion + " won it." : ""} ` +
         `This season's bracket replaces this page after Selection Sunday.`
-      : `Chance to reach each round, from ratings through ${B.ratings_as_of}. ${B.sims.toLocaleString()} simulated tournaments.`),
+      : `Chance to reach each round, from ratings through ${B.ratings_as_of}. ` +
+        (B.line_ratings ? "Game odds average the stats model with ratings fitted to betting lines. " : "") +
+        `${B.sims.toLocaleString()} simulated tournaments.`),
     h("div", { class: "filters" }, sel),
     h("section", { class: "scroll" }, h("table", { class: "bracket" },
       h("thead", null, h("tr", null,

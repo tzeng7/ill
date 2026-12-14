@@ -27,7 +27,7 @@ A public dashboard on GitHub Pages, rebuilt twice a day and on every push to `ma
 Each run does this:
 
 1. Runs the tests, then restores the database from the Actions cache.
-2. `uv run ncaab daily`: fetches games and player box scores since the last stored game (2-day overlap), refits the ratings, and refreshes the schedule when it is over 3 days old. About 2 API calls a run, plus 5 for a schedule refresh. On the first run (empty cache) it also loads last season: about 45 calls.
+2. `uv run ncaab daily`: fetches games, player box scores and betting lines since the last stored game (2-day overlap), refits the ratings, and refreshes the schedule when it is over 3 days old. About 3 API calls a run, plus 5 for a schedule refresh (and 6 once for last season's lines). On the first run (empty cache) it also loads last season: about 45 calls.
 3. Saves the database back to the cache.
 4. `uv run ncaab site --out site`: builds the static site (no API calls). A bad row in `injuries.csv` or `brackets/<season>.csv` stops the run here.
 5. `scripts/smoke_site.py`: loads every page in headless Chromium at desktop and phone widths. A JavaScript error, an empty page, or a page wider than a phone screen stops the run.
@@ -209,6 +209,24 @@ uv run ncaab market --first 2022 --last 2026   # no API calls, about 40 seconds
 - Against the opening spread (7,315 games with an opener, 2025–26) the model does add information: slope 0.34 ± 0.05, and the line moves 11% of the way toward the model by close. Still, the opener's error is lower than the model's (11.32 vs 11.43), and no gap bucket at the open clears break-even reliably.
 - The slope is the share of the model's gap from the line (model − line) that shows up in the result (actual − line). 0 means the line already knows everything the model knows.
 
+### Line-fitted ratings (used for projections)
+
+`src/ncaab/lineratings.py` fits one rating per team to the closing spreads of games already played: home margin = r_home − r_away + home edge. It uses ridge regression (λ 0.25) toward last season's final line ratings × 0.9, with a 90-day half-life on older games. The site's projections, the matchup page, and the bracket simulation average this margin 50/50 with the stats model's. Win probability = Φ(margin / 10.7). Totals, rankings and key battles stay on the stats model.
+
+Settings were tuned on 2023–24 only, then scored once on 2025–26 (10,739 games, each predicted from data before its day):
+
+| Predictor | Next-day error | 7 days ahead | Tournament, frozen before the First Four (134) |
+|---|---|---|---|
+| Stats model | 11.51 | 11.56 | 10.90 |
+| Line-fitted ratings | 11.45 | 11.48 | 10.86 |
+| **50/50 average** | **11.37** | **11.41** | **10.80** |
+| Closing line (for reference) | 11.23 | 11.22 | 10.93 |
+
+- The average beats the stats model by 3.4 ± 0.8 in mean squared error (next day), in every phase of the season. It closes about half the gap to the closing line.
+- Line ratings alone help mainly in Nov–Dec; from January on the stats model is slightly better. Their misses only partly overlap (correlation 0.37), which is why the average beats both.
+- Φ(margin / 10.7) had the best log loss on 2023–24. On 2025–26 its calibration bins were within 0.9 points of the actual win rates (stats model at 11.4: within 2.1).
+- `ncaab daily` fetches last season's lines once (about 6 API calls), then this season's since the last stored game (about 1 call a run). Without stored lines the site falls back to the stats model alone.
+
 ## Preseason priors
 
 Each team starts the season at 80% of its rating from the end of last season, relative to the D1 average. This season's games then pull the team away from that starting point. The pull toward the start is fixed, worth about 4 games of possessions, so its share of the rating fades as games pile up. Teams with no D1 games last season start at average. Tempo works the same way.
@@ -237,6 +255,7 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 | `src/ncaab/backtest.py` | Tournament backtest, regular-season holdout, tuning |
 | `src/ncaab/lines.py`, `market.py` | Past betting lines; the model tested against them |
 | `src/ncaab/odds.py` | Current Pinnacle lines for the dashboard |
+| `src/ncaab/lineratings.py` | Ratings fitted to closing lines; the 50/50 projection blend |
 | `src/ncaab/bracket.py` | Bracket files, past-bracket rebuild, Monte Carlo simulation |
 | `src/ncaab/profile.py` | Opponent-adjusted stats, team profiles, head-to-head data |
 | `src/ncaab/schedule.py` | Upcoming games: refresh, next meeting, venue |

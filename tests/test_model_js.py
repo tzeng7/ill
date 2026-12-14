@@ -69,3 +69,31 @@ def test_absence_shift():
                "t": {"adj_o": 110, "adj_d": 100, "adj_t": 68}, "m": {"avg_eff": 104, "avg_tempo": 68, "hca": 1.7, "margin_sd": 11.4}})
     assert js[0] == pytest.approx(8.5) and js[1] == 0
     assert js[2] == pytest.approx(-4.0)          # even teams, A missing 4 points of margin
+
+
+def test_project_blends_like_python():
+    from ncaab import lineratings
+    rng = np.random.default_rng(5)
+    m = {"avg_eff": 104.0, "avg_tempo": 68.0, "hca": 1.7, "margin_sd": MARGIN_SD,
+         "line_hca": 3.1, "line_weight": lineratings.WEIGHT, "blend_sd": lineratings.BLEND_SD}
+    cases = []
+    for _ in range(20):
+        side = lambda: dict(adj_o=float(rng.normal(110, 8)), adj_d=float(rng.normal(100, 8)),
+                            adj_t=float(rng.normal(68, 3)), lr=float(rng.normal(0, 8)))
+        cases.append({"a": side(), "b": side(), "site": int(rng.integers(-1, 2))})
+    cases.append({**cases[0], "b": {**cases[0]["b"], "lr": None}})          # no line rating: stats only
+    js = node("console.log(JSON.stringify(IN.cases.map(c => M.project(c.a, c.b, IN.m, c.site))))",
+              {"cases": cases, "m": m})
+    for c, j in zip(cases, js):
+        sa = Side(1, "A", None, 1, c["a"]["adj_o"], c["a"]["adj_d"], 0, c["a"]["adj_t"])
+        sb = Side(2, "B", None, 2, c["b"]["adj_o"], c["b"]["adj_d"], 0, c["b"]["adj_t"])
+        _, stats = matchup.predict(sa, sb, m["avg_eff"], m["avg_tempo"], m["hca"], c["site"])
+        if c["b"]["lr"] is None:
+            assert j["margin"] == pytest.approx(stats, abs=1e-9) and j["lineMargin"] is None
+            continue
+        lf = lineratings.LineFit(2027, None, __import__("pandas").Series({1: c["a"]["lr"], 2: c["b"]["lr"]}),
+                                 m["line_hca"], 1)
+        line = lf.ratings[1] - lf.ratings[2] + m["line_hca"] * c["site"]
+        assert j["margin"] == pytest.approx(lineratings.blend(stats, line), abs=1e-9)
+        assert j["winA"] == pytest.approx(lineratings.win_prob(j["margin"]), abs=1e-6)
+        assert j["ptsA"] + j["ptsB"] == pytest.approx(sa.pts + sb.pts, abs=1e-9)

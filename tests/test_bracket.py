@@ -116,3 +116,22 @@ def test_check_tree_accepts_right_level_and_rejects_wrong():
     bad = ok.assign(notes=["East - 2nd Round", "East - 2nd Round", "Final Four"])
     with pytest.raises(ValueError, match="mismatch"):
         br._check_tree(b, bad)
+
+
+def test_win_matrix_averages_line_ratings_when_given():
+    import math
+    from datetime import date
+    from ncaab import bracket as br, lineratings
+    r = pd.DataFrame({"team": ["A", "B", "C"], "adj_o": [110.0, 100.0, 100.0], "adj_d": [100.0, 100.0, 100.0],
+                      "adj_t": [70.0, 70.0, 70.0], "adj_em": [10.0, 0.0, 0.0], "rank": [1, 2, 3]},
+                     index=pd.Index([1, 2, 3], name="team_id"))
+    s = br.Strengths(r, 100.0, 70.0, date(2027, 3, 1))
+    stats = br.win_matrix(s, [1, 2, 3])
+    s.line = pd.Series({1: 2.0, 2: 0.0})                       # team 3 has no line rating
+    P = br.win_matrix(s, [1, 2, 3])
+    stats_margin = 10.0 * 70 / 100
+    want = 0.5 * math.erfc(-((stats_margin + 2.0) / 2) / lineratings.BLEND_SD / math.sqrt(2))
+    assert P[0, 1] == pytest.approx(want)
+    assert P[1, 0] == pytest.approx(1 - want)
+    assert P[0, 2] == pytest.approx(0.5 * math.erfc(-stats_margin / lineratings.BLEND_SD / math.sqrt(2)))
+    assert stats[0, 1] != pytest.approx(P[0, 1])

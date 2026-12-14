@@ -217,6 +217,32 @@ def cmd_daily(args) -> None:
         n = players.fetch(source(), con, start, end)
         print(f"players {start} -> {end}: {n} rows")
 
+    # 3b. Betting lines for the line-fitted ratings: last season once (the starting
+    #     point), then this season since the last stored game with a line. Optional:
+    #     a failure leaves the site on the stats model alone.
+    from ncaab import lines as ln
+    try:
+        if con.execute("SELECT count(*) FROM lines WHERE season = ?", [prev]).fetchall()[0][0] == 0:
+            _check_budget(con, ln.planned_calls([prev]), args.force)
+            c, r = ln.ingest_season(source(), con, prev)
+            print(f"lines season {prev}: {r} rows, {c} calls")
+        last = _last_date(con, "SELECT max(start_date) FROM lines WHERE season = ? "
+                          "AND start_date <= current_timestamp", season)
+        start = max(s_start, last - timedelta(days=2)) if last else s_start
+        if start <= end:
+            spans = list(ingest.windows(start, end, days=ln.WINDOW_DAYS))
+            _check_budget(con, len(spans), args.force)
+            calls = rows = 0
+            for ws, we in spans:
+                c, r = ln.fetch_window(source(), con, ws, we)
+                calls, rows = calls + c, rows + r
+            print(f"lines {start} -> {end}: {rows} rows, {calls} calls")
+    except SystemExit:
+        raise
+    except Exception as e:
+        print(f"warning: betting lines not updated ({type(e).__name__}); projections use the stats model alone "
+              "where line ratings are missing", file=sys.stderr)
+
     # 4. Ratings with today's data, and the schedule if it is stale.
     if con.execute("SELECT count(*) FROM team_games WHERE season = ?", [season]).fetchall()[0][0] == 0:
         print(f"no season {season} games yet; nothing to rate")

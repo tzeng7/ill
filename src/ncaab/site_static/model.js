@@ -27,6 +27,19 @@
     return { poss, ptsA, ptsB, margin, winA: phi(margin / m.margin_sd) };
   }
 
+  // The site's projection: the stats margin averaged with the line-rating margin
+  // (ncaab.lineratings), when both teams have a line rating. The total stays the
+  // stats model's; the scores are split around the blended margin.
+  function project(a, b, m, siteA, shiftA = 0, shiftB = 0) {
+    const s = predict(a, b, m, siteA, shiftA, shiftB);
+    if (a.lr == null || b.lr == null || m.line_hca == null) return { ...s, statsMargin: s.margin, lineMargin: null };
+    const lineMargin = a.lr - b.lr + m.line_hca * siteA;
+    const margin = (1 - m.line_weight) * s.margin + m.line_weight * lineMargin;
+    const total = s.ptsA + s.ptsB;
+    return { poss: s.poss, ptsA: (total + margin) / 2, ptsB: (total - margin) / 2, margin,
+             winA: phi(margin / m.blend_sd), statsMargin: s.margin, lineMargin };
+  }
+
   // Points of margin a team loses with these players out.
   // missing: [{minute_share, ...}]; m.absence_k = points per 1.0 of missing minute share.
   function absenceShift(missing, m) {
@@ -71,7 +84,7 @@
     return (WEIGHT[r.key] || 0.3) * Math.max(gap, both >= 75 ? both - 25 : 0);
   }
 
-  const api = { erf, phi, predict, absenceShift, classify, headToHead, leverage };
+  const api = { erf, phi, predict, project, absenceShift, classify, headToHead, leverage };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Model = api;
 })(typeof window !== "undefined" ? window : globalThis);
