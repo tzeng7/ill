@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NCAAB ratings</title>
+<meta name="description" content="Opponent-adjusted college basketball ratings, game projections, and player availability. Updated daily.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#/">NCAAB ratings</a>
+  <nav>
+    <a href="#/" data-route="ratings">Ratings</a>
+    <a href="#/games" data-route="games">Games</a>
+    <a href="#/availability" data-route="availability">Availability</a>
+  </nav>
+  <span class="updated" id="updated"></span>
+</header>
+<main id="app"><p class="muted">Loading…</p></main>
+<footer>
+  <p>Ratings, projections, and profiles are computed by this project from game data supplied by the
+  <a href="https://collegebasketballdata.com">CollegeBasketballData</a> API. Availability is inferred from box scores
+  (a player who does not appear did not play); it is not an official injury report and cannot say why a player sat.
+  Win probabilities are model estimates. Updated once a day.</p>
+</footer>
+<div id="tip" class="tip" role="status" aria-live="polite" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

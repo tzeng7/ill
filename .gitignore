@@ -6,3 +6,4 @@ data/*.duckdb.wal
 .pytest_cache/
 data/*.log
 .DS_Store
+site/

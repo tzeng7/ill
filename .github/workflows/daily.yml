@@ -1,0 +1,84 @@
+# Update the data and publish the dashboard to GitHub Pages.
+#
+# Runs twice a day: early morning ET (after late West Coast games are final) and mid-afternoon
+# ET (before the evening tip-offs). Each run costs about 2 API calls, plus about 5 when the
+# stored schedule is over 3 days old. The first run (no cached database) loads last season
+# and this season from scratch: about 45 calls.
+#
+# Needs one repository secret: CBBD_API_KEY.
+name: Daily update
+
+on:
+  schedule:
+    - cron: "0 11 * * *"     # 6 AM ET (7 AM during daylight time)
+    - cron: "0 20 * * *"     # 3 PM ET (4 PM during daylight time)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  actions: write             # keepalive step below
+
+concurrency:
+  group: daily-update
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install
+        run: uv sync --frozen
+
+      # The database lives in the Actions cache between runs. A new key each run, restored
+      # by prefix, keeps the newest copy. If the cache is ever evicted, `ncaab daily`
+      # rebuilds it from the API.
+      - name: Restore database
+        uses: actions/cache/restore@v4
+        with:
+          path: data/ncaab.duckdb
+          key: ncaab-db-${{ github.run_id }}
+          restore-keys: ncaab-db-
+
+      - name: Update games, players, ratings, schedule
+        env:
+          CBBD_API_KEY: ${{ secrets.CBBD_API_KEY }}
+        run: uv run ncaab daily
+
+      - name: Save database
+        uses: actions/cache/save@v4
+        with:
+          path: data/ncaab.duckdb
+          key: ncaab-db-${{ github.run_id }}
+
+      - name: Build site
+        run: uv run ncaab site --out site
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      # GitHub turns off scheduled workflows in a repository with no activity for 60 days.
+      # Re-enabling this workflow on every run keeps the schedule alive.
+      - name: Keep schedule alive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/daily.yml/enable" || true
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

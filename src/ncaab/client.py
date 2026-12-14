@@ -51,6 +51,11 @@ class CbbdSource:
         return self._call(self._games.get_games,
                           start_date_range=start_date_range, end_date_range=end_date_range)
 
+    def get_game_players(self, start_date_range: datetime, end_date_range: datetime) -> list:
+        """Player box scores, one item per team per game."""
+        return self._call(self._games.get_game_players,
+                          start_date_range=start_date_range, end_date_range=end_date_range)
+
     def get_teams(self, season: int) -> list:
         return self._call(self._teams.get_teams, season=season)
 

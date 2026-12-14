@@ -151,6 +151,28 @@ CREATE TABLE IF NOT EXISTS rating_fits (
 -- Added after the first release; ADD COLUMN IF NOT EXISTS upgrades old databases.
 ALTER TABLE rating_fits ADD COLUMN IF NOT EXISTS prior_regress DOUBLE;
 
+-- Player box scores (players.py): one row per player who appeared in a game.
+CREATE TABLE IF NOT EXISTS player_games (
+    game_id           INTEGER NOT NULL,
+    team_id           INTEGER NOT NULL,
+    athlete_id        INTEGER NOT NULL,
+    season            INTEGER NOT NULL,
+    start_date        TIMESTAMP NOT NULL,
+    team              VARCHAR,
+    opponent_id       INTEGER,
+    name              VARCHAR,
+    athlete_source_id VARCHAR,
+    position          VARCHAR,
+    starter           BOOLEAN,
+    minutes           DOUBLE,
+    points            DOUBLE,
+    usage             DOUBLE,
+    offensive_rating  DOUBLE,
+    payload           JSON,
+    PRIMARY KEY (game_id, athlete_id)
+);
+ALTER TABLE player_games ADD COLUMN IF NOT EXISTS game_minutes DOUBLE;   -- 40, or more with overtime
+
 -- Upcoming games (schedule.py). Replaced from the refresh date onward on each refresh.
 CREATE TABLE IF NOT EXISTS schedule (
     game_id      INTEGER PRIMARY KEY,

@@ -1,0 +1,250 @@
+"""Build the static dashboard: data files plus a small vanilla-JS front end.
+
+    ncaab site --out site/
+
+writes:
+
+    site/index.html, app.js, style.css    copied from site_static/
+    site/data.json                        ratings, upcoming games, availability
+    site/teams/<team_id>.json             one team's profile, history, games, rotation
+
+Everything is computed from the local database: building costs no API calls.
+The daily GitHub Actions job (.github/workflows/daily.yml) runs `ncaab daily`,
+then this, then publishes the folder to GitHub Pages.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import shutil
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import duckdb
+import pandas as pd
+
+from . import espn, ingest, players, profile, ratings, schedule
+from .matchup import Side, latest_as_of, predict
+
+POWER_CONFS = ["ACC", "Big Ten", "Big 12", "SEC", "Big East"]
+STATIC = Path(__file__).parent / "site_static"
+HISTORY_STEP_DAYS = 7
+HISTORY_FIRST_DAYS = 14      # first history point: this many days into the season
+GAME_DAYS = 7                # upcoming games shown on the Games tab
+ROTATION_MIN_MPG = 5.0
+
+
+def _clean(x):
+    """JSON-safe: NaN -> None, numpy scalars -> Python, dates -> ISO strings."""
+    if isinstance(x, dict):
+        return {k: _clean(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_clean(v) for v in x]
+    if isinstance(x, float):
+        return None if math.isnan(x) else x
+    if isinstance(x, (datetime, date)):
+        return x.isoformat()
+    if hasattr(x, "item"):                       # numpy scalar
+        return _clean(x.item())
+    if x is pd.NaT:
+        return None
+    return x
+
+
+def _write(path: Path, obj) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(_clean(obj), separators=(",", ":"), allow_nan=False))
+
+
+def history(con: duckdb.DuckDBPyConnection, season: int, as_of: date) -> pd.DataFrame:
+    """Weekly re-fits back to early season: columns as_of, team_id, rank, adj_em.
+
+    Fits are not saved; each takes well under a second.
+    """
+    first = ingest.season_window(season)[0] + timedelta(days=HISTORY_FIRST_DAYS)
+    dates, d = [], as_of
+    while d >= first:
+        dates.append(d)
+        d -= timedelta(days=HISTORY_STEP_DAYS)
+    frames = []
+    for d in sorted(dates):
+        if d == as_of:
+            r = con.execute("SELECT team_id, rank, adj_em FROM ratings WHERE season = ? AND as_of = ?",
+                            [season, as_of]).df()
+        else:
+            r = ratings.fit(con, season, as_of=d).ratings[["team_id", "rank", "adj_em"]].copy()
+        r["as_of"] = d
+        frames.append(r)
+    return pd.concat(frames, ignore_index=True)
+
+
+def _records(con, season: int, as_of: date) -> pd.DataFrame:
+    return con.execute("""
+        SELECT t.team_id, sum((t.pts > t.opp_pts)::INT) AS w, sum((t.pts < t.opp_pts)::INT) AS l,
+               avg(r.adj_em) AS sos
+        FROM team_games t LEFT JOIN ratings r
+          ON r.season = t.season AND r.as_of = ? AND r.team_id = t.opponent_id
+        WHERE t.season = ? AND t.start_date::DATE <= ?
+        GROUP BY t.team_id
+    """, [as_of, season, as_of]).df().set_index("team_id")
+
+
+def _side(r) -> Side:
+    return Side(int(r.team_id), r.team, r.conference, int(r["rank"]), r.adj_o, r.adj_d, r.adj_em, r.adj_t)
+
+
+def project(home: pd.Series, away: pd.Series, fit: dict, neutral: bool) -> dict:
+    h, a = _side(home), _side(away)
+    poss, margin = predict(h, a, fit["avg_eff"], fit["avg_tempo"], fit["hca"], 0 if neutral else 1)
+    return {"home_pts": round(h.pts, 1), "away_pts": round(a.pts, 1), "home_win": round(h.win_prob, 3),
+            "margin": round(margin, 1), "total": round(h.pts + a.pts, 1), "possessions": round(poss, 1)}
+
+
+def _games(con, season: int, rt: pd.DataFrame, fit: dict, now: datetime, days: int,
+           team_id: int | None = None, limit: int | None = None) -> list[dict]:
+    q = """SELECT * FROM schedule WHERE season = ? AND start_date >= ? AND start_date < ?"""
+    params: list = [season, now - timedelta(hours=3), now + timedelta(days=days)]
+    if team_id is not None:
+        q += " AND ? IN (home_team_id, away_team_id)"
+        params.append(team_id)
+    q += " ORDER BY start_date, game_id"
+    if limit:
+        q += f" LIMIT {int(limit)}"
+    out = []
+    for g in con.execute(q, params).df().to_dict("records"):
+        info = schedule._game(g)
+        info["start_utc"] = pd.Timestamp(g["start_date"]).tz_localize("UTC").isoformat()
+        info["home_id"], info["away_id"] = g["home_team_id"], g["away_team_id"]
+        rated = g["home_team_id"] in rt.index and g["away_team_id"] in rt.index
+        if rated:
+            hr, ar = rt.loc[g["home_team_id"]], rt.loc[g["away_team_id"]]
+            info["home_rank"], info["away_rank"] = int(hr["rank"]), int(ar["rank"])
+            info["power"] = bool(hr.conference in POWER_CONFS or ar.conference in POWER_CONFS)
+            info["projection"] = project(hr, ar, fit, bool(g["neutral_site"]))
+        else:
+            info["power"], info["projection"] = False, None
+        out.append(info)
+    return out
+
+
+def _rotation(con, season: int, as_of: date) -> pd.DataFrame:
+    return con.execute("""
+        WITH tg AS (SELECT team_id, count(*) AS n, sum(gm) AS mins
+                    FROM (SELECT DISTINCT team_id, game_id, coalesce(game_minutes, 40) AS gm
+                          FROM player_games WHERE season = ? AND start_date::DATE <= ?)
+                    GROUP BY team_id)
+        SELECT p.team_id, p.athlete_id, arg_max(p.name, p.start_date) AS name,
+               arg_max(p.position, p.start_date) AS position,
+               count(*) AS gp, sum(p.starter::INT) AS gs, avg(p.minutes) AS mpg, avg(p.points) AS ppg,
+               sum(p.minutes) / tg.mins AS minute_share, max(p.start_date)::DATE AS last_played,
+               any_value(tg.n) AS team_games
+        FROM player_games p JOIN tg USING (team_id)
+        WHERE p.season = ? AND p.start_date::DATE <= ?
+        GROUP BY p.team_id, p.athlete_id, tg.mins
+    """, [season, as_of, season, as_of]).df()
+
+
+def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime | None = None,
+          injuries: list[dict] | None = None, fetch_espn: bool = True) -> dict:
+    """Write the site to `out`. Returns a small summary for logging."""
+    now = (now or datetime.now(timezone.utc)).replace(tzinfo=None)    # naive UTC, like the tables
+    as_of = latest_as_of(con, season)
+    fit = con.execute("SELECT avg_eff, avg_tempo, hca, n_games FROM rating_fits WHERE season = ? AND as_of = ?",
+                      [season, as_of]).df().iloc[0].to_dict()
+    rt = con.execute("SELECT * FROM ratings WHERE season = ? AND as_of = ?", [season, as_of]).df()
+    rt = rt.set_index("team_id", drop=False)
+    rec = _records(con, season, as_of)
+    hist = history(con, season, as_of)
+    prev_date = as_of - timedelta(days=HISTORY_STEP_DAYS)
+    prev_rank = hist[hist["as_of"] == prev_date].set_index("team_id")["rank"]
+    avail = players.availability(con, season, as_of)
+    flags = avail.groupby("team_id").size()
+    rot = _rotation(con, season, as_of)
+    if injuries is None and fetch_espn:
+        injuries = espn.fetch()
+    table, _ = profile.adjusted(con, season, as_of)
+
+    for col, asc in (("adj_o", False), ("adj_d", True), ("adj_t", False)):
+        rt[f"{col}_rank"] = rt[col].rank(ascending=asc, method="min").astype(int)
+    rt["sos"] = rec["sos"].reindex(rt.index)
+    rt["sos_rank"] = rt["sos"].rank(ascending=False, method="min")
+
+    teams = []
+    for r in rt.sort_values("rank").itertuples():
+        tid = r.team_id
+        w = int(rec["w"].get(tid, 0)); l = int(rec["l"].get(tid, 0))
+        teams.append({
+            "id": tid, "team": r.team, "conf": r.conference, "power": r.conference in POWER_CONFS,
+            "rank": r.rank, "record": f"{w}-{l}", "adj_em": round(r.adj_em, 2),
+            "adj_o": round(r.adj_o, 1), "adj_o_rank": r.adj_o_rank,
+            "adj_d": round(r.adj_d, 1), "adj_d_rank": r.adj_d_rank,
+            "adj_t": round(r.adj_t, 1), "adj_t_rank": r.adj_t_rank,
+            "sos": None if pd.isna(r.sos) else round(r.sos, 2),
+            "sos_rank": None if pd.isna(r.sos_rank) else int(r.sos_rank),
+            "rank_change": None if tid not in prev_rank.index else int(prev_rank[tid] - r.rank),
+            "flags": int(flags.get(tid, 0)),
+        })
+
+    games = _games(con, season, rt, fit, now, GAME_DAYS)
+    out_names = avail[avail["status"].isin(["out", "missed last"])].groupby("team_id")["name"].apply(list)
+    for g in games:
+        g["home_out"] = out_names.get(g["home_id"], [])
+        g["away_out"] = out_names.get(g["away_id"], [])
+
+    av = avail.merge(rt[["team_id", "rank", "conference"]].reset_index(drop=True), on="team_id", how="left")
+    av["power"] = av["conference"].isin(POWER_CONFS)
+
+    data = {
+        "generated_at": now.replace(tzinfo=timezone.utc).isoformat(timespec="minutes"),
+        "season": season, "as_of": as_of, "n_games": int(fit["n_games"]),
+        "hca_points": round(fit["hca"] * fit["avg_tempo"] / 100 * 2, 1),
+        "power_confs": POWER_CONFS,
+        "teams": teams, "games": games,
+        "availability": av.drop(columns=["conference"]).to_dict("records"),
+        "espn_injuries": injuries,          # None = feed unreachable, [] = feed lists nobody
+        "schedule_age_days": schedule.age_days(con, season),
+    }
+    out = Path(out)
+    if out.exists():
+        shutil.rmtree(out)
+    shutil.copytree(STATIC, out)
+    _write(out / "data.json", data)
+
+    hist_by = {k: g.sort_values("as_of") for k, g in hist.groupby("team_id")}
+    rot_by = {k: g.sort_values("mpg", ascending=False) for k, g in rot.groupby("team_id")}
+    avail_by = {k: g for k, g in avail.groupby("team_id")}
+    for r in teams:
+        tid = r["id"]
+        prof = profile.team_profile(con, season, as_of, tid, table)
+        status = avail_by[tid].set_index("athlete_id")["status"] if tid in avail_by else pd.Series(dtype=str)
+        roster = []
+        if tid in rot_by:
+            for p in rot_by[tid].itertuples():
+                if p.mpg < ROTATION_MIN_MPG and p.athlete_id not in status.index:
+                    continue
+                roster.append({"name": p.name, "pos": p.position or "", "gp": int(p.gp), "gs": int(p.gs),
+                               "mpg": round(p.mpg, 1), "ppg": round(p.ppg, 1),
+                               "minute_share": round(p.minute_share, 3),
+                               "last_played": pd.Timestamp(p.last_played).date(),
+                               "team_games": p.team_games, "status": status.get(p.athlete_id)})
+        results = con.execute("""
+            SELECT start_date::DATE AS date, opponent_id, opponent, is_home, neutral_site, pts, opp_pts
+            FROM team_games WHERE season = ? AND team_id = ? AND start_date::DATE <= ?
+            ORDER BY start_date DESC LIMIT 12
+        """, [season, tid, as_of]).df()
+        res = []
+        for g in results.itertuples():
+            res.append({"date": pd.Timestamp(g.date).date(), "opp": g.opponent, "opp_id": g.opponent_id,
+                        "opp_rank": int(rt.loc[g.opponent_id, "rank"]) if g.opponent_id in rt.index else None,
+                        "site": "N" if g.neutral_site else ("H" if g.is_home else "A"),
+                        "pts": g.pts, "opp_pts": g.opp_pts})
+        h = hist_by.get(tid)
+        _write(out / "teams" / f"{tid}.json", {
+            **r, "profile": prof,
+            "history": [] if h is None else h[["as_of", "rank", "adj_em"]].round(2).to_dict("records"),
+            "upcoming": _games(con, season, rt, fit, now, 200, team_id=tid, limit=6),
+            "results": res, "rotation": roster,
+        })
+    return {"teams": len(teams), "games": len(games), "flags": len(avail),
+            "espn": None if injuries is None else len(injuries), "as_of": str(as_of)}

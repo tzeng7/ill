@@ -6,10 +6,12 @@ import argparse
 import os
 import sys
 from datetime import date, timedelta
+from pathlib import Path
 
 from dotenv import load_dotenv
 
 from ncaab import db, ingest
+from ncaab.site import POWER_CONFS
 
 
 def current_season(today: date | None = None) -> int:
@@ -83,7 +85,117 @@ def cmd_update(args) -> None:
     con.close()
 
 
-POWER_CONFS = ["ACC", "Big Ten", "Big 12", "SEC", "Big East"]
+
+
+def _last_date(con, sql: str, season: int):
+    v = con.execute(sql, [season]).fetchall()[0][0]
+    return None if v is None else v.date()
+
+
+def cmd_players(args) -> None:
+    from ncaab import players
+    con = db.connect()
+    start = args.first or ingest.season_window(args.season)[0]
+    end = args.last or date.today()
+    _check_budget(con, players.planned_calls(start, end), args.force)
+    n = players.fetch(_source(), con, start, end)
+    print(f"players {start} -> {end}: {n} player rows stored")
+    con.close()
+
+
+def cmd_availability(args) -> None:
+    from ncaab import matchup, players
+    con = db.connect()
+    a = players.availability(con, args.season)
+    if args.team:
+        try:
+            tid = matchup.find_team(con, args.season, matchup.latest_as_of(con, args.season), args.team)
+        except LookupError as e:
+            sys.exit(f"error: {e}")
+        a = a[a["team_id"] == tid]
+    elif not args.all:
+        confs = con.execute("SELECT team_id FROM teams WHERE season = ? AND conference IN "
+                            f"({','.join('?' * len(POWER_CONFS))})", [args.season, *POWER_CONFS]).df()
+        a = a[a["team_id"].isin(confs["team_id"])]
+    con.close()
+    if a.empty:
+        print("no flagged rotation players")
+        return
+    cols = ["team", "name", "status", "missed", "avg_min", "recent_min", "minute_share", "last_played"]
+    print(a[cols].to_string(index=False))
+
+
+def cmd_site(args) -> None:
+    from ncaab import site
+    con = db.connect()
+    season = args.season
+    if con.execute("SELECT count(*) FROM rating_fits WHERE season = ?", [season]).fetchall()[0][0] == 0:
+        latest = con.execute("SELECT max(season) FROM rating_fits").fetchall()[0][0]
+        if latest is None:
+            sys.exit("error: no ratings stored; run `ncaab daily` or `ncaab ratings` first")
+        print(f"no ratings for season {season} yet; building season {latest}", file=sys.stderr)
+        season = latest
+    s = site.build(con, season, Path(args.out), fetch_espn=not args.no_espn)
+    con.close()
+    espn = "unreachable" if s["espn"] is None else f"{s['espn']} listed"
+    print(f"site -> {args.out}: {s['teams']} teams, {s['games']} games in the next {site.GAME_DAYS} days, "
+          f"{s['flags']} availability flags, ESPN injuries {espn}, ratings as of {s['as_of']}")
+
+
+def cmd_daily(args) -> None:
+    """Everything the always-on dashboard needs, in one run (see .github/workflows)."""
+    from ncaab import players, ratings
+    con = db.connect()
+    season, today = args.season, date.today()
+    s_start, s_end = ingest.season_window(season)
+    api = None
+
+    def source():
+        nonlocal api
+        api = api or _source()
+        return api
+
+    # 1. Last season, once: it feeds the preseason prior and the home-court prior.
+    prev = season - 1
+    if con.execute("SELECT count(*) FROM team_games WHERE season = ?", [prev]).fetchall()[0][0] == 0:
+        p0, p1 = ingest.season_window(prev)
+        _check_budget(con, len(list(ingest.windows(p0, p1))) + 1, args.force)
+        ingest.ingest_teams(source(), con, prev)
+        r = ingest.ingest_range(source(), con, p0, p1)
+        print(f"bootstrap season {prev}: {r.rows_stored} rows, {r.calls} calls")
+    if con.execute("SELECT count(*) FROM rating_fits WHERE season = ?", [prev]).fetchall()[0][0] == 0:
+        ratings.save(con, ratings.fit(con, prev))
+    if con.execute("SELECT count(*) FROM teams WHERE season = ?", [season]).fetchall()[0][0] == 0:
+        _check_budget(con, 1, args.force)
+        ingest.ingest_teams(source(), con, season)
+
+    # 2. Games since the last stored one (2-day overlap catches late corrections).
+    end = min(today + timedelta(days=1), s_end)
+    last = _last_date(con, "SELECT max(start_date) FROM team_games WHERE season = ?", season)
+    start = max(s_start, last - timedelta(days=2)) if last else s_start
+    if start <= end:
+        _check_budget(con, len(list(ingest.windows(start, end))), args.force)
+        r = ingest.ingest_range(source(), con, start, end)
+        print(f"games {start} -> {end}: {r.rows_stored} rows, {r.calls} calls")
+
+    # 3. Player box scores, same catch-up rule.
+    last = _last_date(con, "SELECT max(start_date) FROM player_games WHERE season = ?", season)
+    start = max(s_start, last - timedelta(days=2)) if last else s_start
+    if start <= end:
+        _check_budget(con, players.planned_calls(start, end), args.force)
+        n = players.fetch(source(), con, start, end)
+        print(f"players {start} -> {end}: {n} rows")
+
+    # 4. Ratings with today's data, and the schedule if it is stale.
+    if con.execute("SELECT count(*) FROM team_games WHERE season = ?", [season]).fetchall()[0][0] == 0:
+        print(f"no season {season} games yet; nothing to rate")
+        con.close()
+        return
+    f = ratings.fit(con, season)
+    ratings.save(con, f)
+    print(f"ratings through {f.as_of}: {f.n_games} games")
+    _ensure_schedule(con, season, args.force)
+    con.close()
 
 
 def cmd_ratings(args) -> None:
@@ -385,6 +497,30 @@ def main(argv: list[str] | None = None) -> None:
     m.add_argument("--next", action="store_true",
                    help="use the venue of the teams' next scheduled game (--home overrides)")
     m.add_argument("--force", action="store_true", help="ignore the monthly call limit")
+
+    pl = sub.add_parser("players", help="load player box scores (default: this season to date)")
+    pl.add_argument("--season", type=int, default=current_season())
+    pl.add_argument("--first", type=date.fromisoformat, default=None)
+    pl.add_argument("--last", type=date.fromisoformat, default=None)
+    pl.add_argument("--force", action="store_true")
+    pl.set_defaults(fn=cmd_players)
+
+    av = sub.add_parser("availability", help="rotation players missing games or minutes")
+    av.add_argument("team", nargs="?")
+    av.add_argument("--season", type=int, default=current_season())
+    av.add_argument("--all", action="store_true", help="every conference, not just the power five")
+    av.set_defaults(fn=cmd_availability)
+
+    dl = sub.add_parser("daily", help="update games, players, ratings, schedule (for the dashboard job)")
+    dl.add_argument("--season", type=int, default=current_season())
+    dl.add_argument("--force", action="store_true")
+    dl.set_defaults(fn=cmd_daily)
+
+    st = sub.add_parser("site", help="build the static dashboard (no API calls)")
+    st.add_argument("--season", type=int, default=current_season())
+    st.add_argument("--out", default="site")
+    st.add_argument("--no-espn", action="store_true", help="skip the ESPN injury feed")
+    st.set_defaults(fn=cmd_site)
 
     sc = sub.add_parser("schedule", help="a team's upcoming games")
     sc.add_argument("team")

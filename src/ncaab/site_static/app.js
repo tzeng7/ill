@@ -1,0 +1,373 @@
+// NCAAB dashboard: plain JS, no build step. Data comes from data.json and teams/<id>.json.
+// All data-derived text goes in through textContent (h() below), never innerHTML.
+"use strict";
+
+const app = document.getElementById("app");
+const tip = document.getElementById("tip");
+const SVGNS = "http://www.w3.org/2000/svg";
+let DATA = null;
+const state = { conf: "power", q: "", sort: "rank", asc: true, gamesPower: true, availPower: true };
+
+// ---------- helpers ----------
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) el.append(c instanceof Node ? c : String(c));
+  return el;
+}
+function s(tag, attrs, ...kids) {
+  const el = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v != null) el.setAttribute(k, v);
+  for (const c of kids.flat()) if (c != null) el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return el;
+}
+const signed = (x, d = 1) => (x > 0 ? "+" : x < 0 ? "−" : "") + Math.abs(x).toFixed(d);
+const pct = (x) => Math.round(x * 100) + "%";
+const teamLink = (id, name) => h("a", { href: `#/team/${id}` }, name);
+const confName = (c) => c || "—";
+
+function showTip(evt, rows) {
+  tip.replaceChildren(...rows);
+  tip.hidden = false;
+  const pad = 14, r = tip.getBoundingClientRect();
+  let x = evt.clientX + pad, y = evt.clientY + pad;
+  if (x + r.width > innerWidth - 8) x = evt.clientX - r.width - pad;
+  if (y + r.height > innerHeight - 8) y = evt.clientY - r.height - pad;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+const hideTip = () => { tip.hidden = true; };
+
+function niceTicks(lo, hi, n = 5) {
+  const step0 = (hi - lo) / n, mag = 10 ** Math.floor(Math.log10(step0));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((m) => m >= step0);
+  const out = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(+v.toFixed(6));
+  return out;
+}
+
+const STATUS = {
+  "out": { cls: "out", icon: "✕", label: "Out 2+ games" },
+  "missed last": { cls: "missed", icon: "!", label: "Missed last game" },
+  "minutes down": { cls: "down", icon: "↓", label: "Minutes down" },
+};
+function statusEl(st) {
+  const m = STATUS[st];
+  return m ? h("span", { class: `status ${m.cls}` }, h("i", { "aria-hidden": "true" }, m.icon), m.label) : "";
+}
+
+// ---------- routing ----------
+async function route() {
+  hideTip();
+  if (!DATA) {
+    const r = await fetch("data.json", { cache: "no-cache" });
+    DATA = await r.json();
+    const t = new Date(DATA.generated_at);
+    document.getElementById("updated").textContent =
+      `Updated ${t.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · ratings through ${DATA.as_of}`;
+  }
+  const [, page, arg] = location.hash.split("/");
+  document.querySelectorAll("nav a").forEach((a) =>
+    a.classList.toggle("on", a.dataset.route === (page || "ratings")));
+  window.scrollTo(0, 0);
+  if (page === "team" && arg) return renderTeam(+arg);
+  if (page === "games") return renderGames();
+  if (page === "availability") return renderAvailability();
+  return renderRatings();
+}
+addEventListener("hashchange", route);
+route().catch((e) => { app.replaceChildren(h("p", { class: "muted" }, "Could not load data: " + e.message)); });
+
+// ---------- ratings ----------
+function confOptions() {
+  const confs = [...new Set(DATA.teams.map((t) => t.conf).filter(Boolean))].sort();
+  return [["power", "Power conferences"], ["all", "All D1"], ...confs.map((c) => [c, c])];
+}
+function inConf(t) {
+  return state.conf === "all" || (state.conf === "power" ? t.power : t.conf === state.conf);
+}
+
+function renderRatings() {
+  const sel = h("select", { "aria-label": "Conference", onchange: (e) => { state.conf = e.target.value; renderRatings(); } },
+    confOptions().map(([v, l]) => h("option", { value: v, selected: v === state.conf }, l)));
+  const search = h("input", { type: "search", placeholder: "Find a team", value: state.q, "aria-label": "Find a team",
+    oninput: (e) => { state.q = e.target.value; drawTable(); } });
+  const tableBox = h("div", { class: "scroll" });
+  const shown = DATA.teams.filter(inConf);
+
+  const cols = [
+    ["rank", "Rk", true], ["team", "Team", true, "l"], ["conf", "Conf", true, "l"], ["record", "W-L", false],
+    ["adj_em", "AdjEM", false], ["adj_o", "AdjO", false], ["adj_d", "AdjD", true], ["adj_t", "Tempo", false],
+    ["sos", "SOS", false], ["rank_change", "7-day", false], ["flags", "Avail.", false],
+  ];
+  function drawTable() {
+    const q = state.q.trim().toLowerCase();
+    let rows = shown.filter((t) => !q || t.team.toLowerCase().includes(q));
+    const k = state.sort, dir = state.asc ? 1 : -1;
+    rows = rows.slice().sort((a, b) => {
+      const x = a[k], y = b[k];
+      if (x == null) return 1; if (y == null) return -1;
+      return (typeof x === "string" ? x.localeCompare(y) : x - y) * dir;
+    });
+    const head = h("tr", null, cols.map(([key, label, defAsc, cls]) => h("th", {
+      class: ["sort", cls, state.sort === key && "sorted", state.sort === key && state.asc && "asc"].filter(Boolean).join(" "),
+      scope: "col", tabindex: "0",
+      onclick: () => { if (state.sort === key) state.asc = !state.asc; else { state.sort = key; state.asc = defAsc; } drawTable(); },
+      onkeydown: (e) => { if (e.key === "Enter") e.target.click(); },
+    }, label)));
+    const body = rows.map((t) => h("tr", null,
+      h("td", null, t.rank), h("td", { class: "l" }, teamLink(t.id, t.team)), h("td", { class: "l" }, confName(t.conf)),
+      h("td", null, t.record), h("td", null, signed(t.adj_em, 2)),
+      h("td", null, t.adj_o.toFixed(1), h("span", { class: "rk" }, t.adj_o_rank)),
+      h("td", null, t.adj_d.toFixed(1), h("span", { class: "rk" }, t.adj_d_rank)),
+      h("td", null, t.adj_t.toFixed(1), h("span", { class: "rk" }, t.adj_t_rank)),
+      h("td", null, t.sos == null ? "—" : signed(t.sos, 1), t.sos_rank && h("span", { class: "rk" }, t.sos_rank)),
+      h("td", { class: t.rank_change > 0 ? "up" : t.rank_change < 0 ? "down" : "" },
+        t.rank_change == null || t.rank_change === 0 ? "–" : (t.rank_change > 0 ? "▲" : "▼") + Math.abs(t.rank_change)),
+      h("td", null, t.flags ? h("a", { href: `#/team/${t.id}`, title: `${t.flags} rotation player(s) flagged` }, `${t.flags} ⚑`) : ""),
+    ));
+    tableBox.replaceChildren(h("table", null, h("thead", null, head), h("tbody", null, body)));
+  }
+  drawTable();
+
+  const chart = h("div", { class: "chart" });
+  app.replaceChildren(
+    h("h1", null, "Ratings"),
+    h("p", { class: "sub" }, `Opponent-adjusted points per 100 possessions, from ${DATA.n_games.toLocaleString()} games. ` +
+      "AdjEM = AdjO − AdjD: the margin per 100 possessions against an average D1 team. Small numbers are national ranks."),
+    h("div", { class: "filters" }, sel, search),
+    h("div", { class: "card" }, h("h2", null, "Offense vs defense"), chart,
+      h("div", { class: "legend" },
+        h("span", null, h("span", { class: "dot", style: "background:var(--s1)" }), sel.selectedOptions[0].textContent),
+        h("span", null, h("span", { class: "dot", style: "background:var(--ctx)" }), "Other D1 teams"),
+        h("span", null, "Up and right is better. Dashed lines are D1 averages."))),
+    h("div", { class: "card" }, tableBox),
+  );
+  scatter(chart, DATA.teams, new Set(shown.map((t) => t.id)));
+}
+
+function scatter(box, teams, hi) {
+  const W = Math.max(320, Math.min(1000, box.clientWidth || 1000)), H = W < 600 ? Math.round(W * 0.95) : 440;
+  const m = { l: 56, r: 16, t: 14, b: 44 };
+  const xo = teams.map((t) => t.adj_o), yd = teams.map((t) => t.adj_d);
+  const x0 = Math.min(...xo) - 1, x1 = Math.max(...xo) + 1, y0 = Math.min(...yd) - 1, y1 = Math.max(...yd) + 1;
+  const X = (v) => m.l + (v - x0) / (x1 - x0) * (W - m.l - m.r);
+  const Y = (v) => m.t + (v - y0) / (y1 - y0) * (H - m.t - m.b);       // low AdjD (good) at the top
+  const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, role: "img",
+    "aria-label": "Scatter plot of adjusted offense against adjusted defense. The table below lists every value." });
+  for (const v of niceTicks(x0, x1, W < 600 ? 4 : 8)) {
+    svg.append(s("line", { class: "gridl", x1: X(v), x2: X(v), y1: m.t, y2: H - m.b }),
+      s("text", { x: X(v), y: H - m.b + 16, "text-anchor": "middle" }, v));
+  }
+  for (const v of niceTicks(y0, y1, 6)) {
+    svg.append(s("line", { class: "gridl", x1: m.l, x2: W - m.r, y1: Y(v), y2: Y(v) }),
+      s("text", { x: m.l - 8, y: Y(v) + 4, "text-anchor": "end" }, v));
+  }
+  const avgO = xo.reduce((a, b) => a + b) / xo.length, avgD = yd.reduce((a, b) => a + b) / yd.length;
+  svg.append(s("line", { class: "avg", x1: X(avgO), x2: X(avgO), y1: m.t, y2: H - m.b }),
+    s("line", { class: "avg", x1: m.l, x2: W - m.r, y1: Y(avgD), y2: Y(avgD) }),
+    s("text", { x: (m.l + W - m.r) / 2, y: H - 6, "text-anchor": "middle" }, W < 600 ? "Adjusted offense →" : "Adjusted offense (points scored per 100 possessions) →"),
+    s("text", { x: 14, y: (m.t + H - m.b) / 2, transform: `rotate(-90 14 ${(m.t + H - m.b) / 2})`, "text-anchor": "middle" },
+      W < 600 ? "Adjusted defense, better ↑" : "Adjusted defense (points allowed) — better ↑"));
+  const ctx = teams.filter((t) => !hi.has(t.id)), on = teams.filter((t) => hi.has(t.id));
+  for (const t of ctx) svg.append(s("circle", { class: "ctx", cx: X(t.adj_o), cy: Y(t.adj_d), r: 3 }));
+  for (const t of on) svg.append(s("circle", { class: "hi", cx: X(t.adj_o), cy: Y(t.adj_d), r: 5 }));
+  // Direct labels for the top 6 highlighted teams only.
+  for (const t of on.slice().sort((a, b) => a.rank - b.rank).slice(0, W < 600 ? 3 : 6)) {
+    const left = X(t.adj_o) > W - m.r - 120;          // near the right edge: label on the left side
+    svg.append(s("text", { class: "lbl", x: X(t.adj_o) + (left ? -9 : 9), y: Y(t.adj_d) + 4,
+      "text-anchor": left ? "end" : "start" }, t.team));
+  }
+  const ring = s("circle", { class: "ring", r: 8, visibility: "hidden" });
+  svg.append(ring);
+  const pts = (on.length ? on : teams).map((t) => ({ t, x: X(t.adj_o), y: Y(t.adj_d) }));
+  let cur = null;
+  svg.addEventListener("pointermove", (e) => {
+    const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+    let best = null, bd = 24 * 24 * (W / svg.clientWidth) ** 2;
+    for (const q of pts) { const d = (q.x - p.x) ** 2 + (q.y - p.y) ** 2; if (d < bd) { bd = d; best = q; } }
+    cur = best;
+    if (!best) { ring.setAttribute("visibility", "hidden"); svg.style.cursor = ""; return hideTip(); }
+    ring.setAttribute("cx", best.x); ring.setAttribute("cy", best.y); ring.setAttribute("visibility", "visible");
+    svg.style.cursor = "pointer";
+    const t = best.t;
+    showTip(e, [h("div", null, h("b", null, `#${t.rank} ${t.team}`)), h("div", { class: "k" }, `${confName(t.conf)} · ${t.record}`),
+      h("div", null, h("b", null, signed(t.adj_em, 1)), h("span", { class: "k" }, " AdjEM")),
+      h("div", null, `${t.adj_o.toFixed(1)} `, h("span", { class: "k" }, `AdjO (${t.adj_o_rank})`), ` · ${t.adj_d.toFixed(1)} `,
+        h("span", { class: "k" }, `AdjD (${t.adj_d_rank})`))]);
+  });
+  svg.addEventListener("pointerleave", () => { ring.setAttribute("visibility", "hidden"); hideTip(); });
+  svg.addEventListener("click", () => { if (cur) location.hash = `#/team/${cur.t.id}`; });
+  box.replaceChildren(svg);
+}
+
+// ---------- games ----------
+function gameRow(g, opts = {}) {
+  const p = g.projection;
+  const sideLine = (name, id, rank, outList) => h("div", null,
+    rank ? h("span", { class: "r" }, rank) : "", teamLink(id, name),
+    outList && outList.length ? h("span", { class: "note" }, `  ⚑ ${outList.join(", ")} out`) : "");
+  const where = g.neutral_site ? "Neutral site" : `at ${g.home_team}`;
+  let proj = h("div", { class: "proj muted" }, "No projection");
+  let wp = "";
+  if (p) {
+    const homeFav = p.home_win >= 0.5;
+    const fav = homeFav ? g.home_team : g.away_team, prob = homeFav ? p.home_win : 1 - p.home_win;
+    proj = h("div", { class: "proj" },
+      h("div", null, `${g.away_team} ${p.away_pts.toFixed(0)}, ${g.home_team} ${p.home_pts.toFixed(0)}`),
+      h("div", { class: "muted" }, `${fav} by ${Math.abs(p.margin).toFixed(1)} · total ${p.total.toFixed(0)}`));
+    wp = h("div", null, h("div", null, h("b", null, pct(prob)), " ", h("span", { class: "muted" }, fav)),
+      h("div", { class: "wp", role: "img", "aria-label": `${fav} win probability ${pct(prob)}` },
+        h("span", { style: `width:${(prob * 100).toFixed(1)}%` })));
+  }
+  return h("div", { class: "game" },
+    h("div", { class: "when" }, opts.date ? h("div", null, g.date_et.replace(/, \d{4}$/, "")) : "", g.time_et),
+    h("div", { class: "teams" },
+      sideLine(g.away_team, g.away_id, g.away_rank, g.away_out),
+      sideLine(g.home_team, g.home_id, g.home_rank, g.home_out),
+      h("div", { class: "venue" }, [where, g.venue, [g.city, g.state].filter(Boolean).join(", ")].filter(Boolean).join(" · "),
+        g.tournament ? ` · ${g.tournament}` : "")),
+    proj, wp);
+}
+
+function renderGames() {
+  const chk = h("label", { class: "chk" }, h("input", { type: "checkbox", checked: state.gamesPower,
+    onchange: (e) => { state.gamesPower = e.target.checked; renderGames(); } }), "Power-conference teams only");
+  const games = DATA.games.filter((g) => !state.gamesPower || g.power);
+  const byDay = new Map();
+  for (const g of games) { if (!byDay.has(g.date_et)) byDay.set(g.date_et, []); byDay.get(g.date_et).push(g); }
+  const sections = [...byDay].map(([day, gs]) => h("div", { class: "card" }, h("h2", null, day), gs.map((g) => gameRow(g))));
+  app.replaceChildren(
+    h("h1", null, "Upcoming games"),
+    h("p", { class: "sub" }, `Next 7 days. Projections use each team's current rating and the actual venue ` +
+      `(home court is worth about ${DATA.hca_points} points). ⚑ marks rotation players who missed recent games.`),
+    h("div", { class: "filters" }, chk),
+    sections.length ? h("div", null, sections) : h("p", { class: "muted" }, "No games scheduled in the next 7 days."));
+}
+
+// ---------- availability ----------
+function renderAvailability() {
+  const chk = h("label", { class: "chk" }, h("input", { type: "checkbox", checked: state.availPower,
+    onchange: (e) => { state.availPower = e.target.checked; renderAvailability(); } }), "Power conferences only");
+  const rows = DATA.availability.filter((a) => !state.availPower || a.power)
+    .sort((a, b) => (a.rank ?? 999) - (b.rank ?? 999) || b.minute_share - a.minute_share);
+  const espn = DATA.espn_injuries;
+  const espnNote = espn == null ? "The ESPN injury feed could not be reached at the last update."
+    : espn.length === 0 ? "ESPN's injury feed currently lists no college players, so this page relies on box scores."
+    : `ESPN's injury feed lists ${espn.length} player(s), shown below the table.`;
+  app.replaceChildren(
+    h("h1", null, "Player availability"),
+    h("p", { class: "sub" }, "Rotation players (15+ minutes a game) who missed the team's latest game, missed 2+ in a row, " +
+      "or played under half their usual minutes in each of the last 3. Box scores cannot say why: injury, illness, " +
+      "suspension, or a coach's decision all look the same. Share = share of available minutes played this season. " + espnNote),
+    h("div", { class: "filters" }, chk),
+    h("div", { class: "card scroll" }, rows.length ? h("table", null,
+      h("thead", null, h("tr", null, ["Team", "Player", "Status", "Missed", "Min/g", "Recent min", "Share", "Last played"]
+        .map((c, i) => h("th", { class: i < 3 ? "l" : "", scope: "col" }, c)))),
+      h("tbody", null, rows.map((a) => h("tr", null,
+        h("td", { class: "l" }, a.rank ? h("span", { class: "rk" }, a.rank) : "", " ", teamLink(a.team_id, a.team)),
+        h("td", { class: "l" }, a.name), h("td", { class: "l" }, statusEl(a.status)),
+        h("td", null, a.missed || "–"), h("td", null, a.avg_min.toFixed(1)), h("td", null, a.recent_min.toFixed(1)),
+        h("td", null, pct(a.minute_share)), h("td", null, a.last_played))))) : h("p", { class: "muted" }, "Nobody flagged.")),
+    espn && espn.length ? h("div", { class: "card scroll" }, h("h2", null, "ESPN injury report (unofficial feed)"),
+      h("table", null, h("thead", null, h("tr", null, ["Team", "Player", "Status", "Note", "Date"].map((c) => h("th", { class: "l" }, c)))),
+        h("tbody", null, espn.map((x) => h("tr", null, [x.team, x.player, x.status, x.detail, x.date]
+          .map((v) => h("td", { class: "l wrap" }, v ?? ""))))))) : "");
+}
+
+// ---------- team ----------
+async function renderTeam(id) {
+  app.replaceChildren(h("p", { class: "muted" }, "Loading…"));
+  const r = await fetch(`teams/${id}.json`, { cache: "no-cache" });
+  if (!r.ok) { app.replaceChildren(h("p", { class: "muted" }, "No such team.")); return; }
+  const t = await r.json(), p = t.profile;
+  const tile = (v, k) => h("div", { class: "tile" }, h("div", { class: "v" }, v), h("div", { class: "k" }, k));
+  const rk = (x) => h("span", { class: "rk" }, x);
+  const rkT = (x) => x == null ? "" : h("span", { class: "rk" }, `#${x}`);
+
+  const trendBox = h("div", { class: "chart" });
+  const statRow = (x) => h("tr", null,
+    h("td", { class: "l" }, x.label,
+      x.kind === "strength" ? h("span", { class: "tag s" }, "strength")
+        : x.kind === "weakness" ? h("span", { class: "tag" }, "weakness") : ""),
+    h("td", null, x.raw == null ? "" : (x.raw * 100).toFixed(1) + "%"),
+    h("td", null, h("span", { class: "pnum" }, x.pctile),
+      h("span", { class: "pbar", role: "img", "aria-label": `${x.pctile}th percentile` },
+        h("span", { style: `width:${x.pctile}%` }))));
+  const statRows = ["offense", "defense"].map((side) => h("div", null,
+    h("h2", null, side === "offense" ? "Offense" : "Defense"),
+    h("table", null, h("tbody", null, p.stats.filter((x) => x.side === side).map(statRow)))));
+
+  const rot = t.rotation.length ? h("table", null,
+    h("thead", null, h("tr", null, ["Player", "Pos", "GP", "GS", "Min", "Pts", "Share", "Last played", "Status"]
+      .map((c, i) => h("th", { class: i < 2 || i === 8 ? "l" : "", scope: "col" }, c)))),
+    h("tbody", null, t.rotation.map((x) => h("tr", null,
+      h("td", { class: "l" }, x.name), h("td", { class: "l" }, x.pos || ""), h("td", null, `${x.gp}/${x.team_games}`),
+      h("td", null, x.gs), h("td", null, x.mpg.toFixed(1)), h("td", null, x.ppg.toFixed(1)), h("td", null, pct(x.minute_share)),
+      h("td", null, x.last_played), h("td", { class: "l" }, statusEl(x.status)))))) : h("p", { class: "muted" }, "No box scores yet.");
+
+  const results = h("table", null, h("tbody", null, t.results.map((g) => {
+    const won = g.pts > g.opp_pts;
+    return h("tr", null, h("td", { class: "l muted" }, g.date.slice(5)),
+      h("td", { class: "l" }, g.site === "A" ? "at " : g.site === "N" ? "vs " : "", g.opp_rank ? rk(g.opp_rank) : "", " ",
+        g.opp_rank ? teamLink(g.opp_id, g.opp) : g.opp),
+      h("td", null, h("b", null, won ? "W" : "L"), ` ${g.pts}–${g.opp_pts}`));
+  })));
+
+  app.replaceChildren(
+    h("p", { class: "muted" }, h("a", { href: "#/" }, "← Ratings")),
+    h("h1", null, t.team),
+    h("p", { class: "sub" }, `${confName(t.conf)} · ${t.record} overall · ${p.record_vs_d1} vs D1 · ${p.vs_top50} vs top 50`),
+    h("div", { class: "stat-tiles" }, tile(`#${t.rank}`, "Rank"), tile(signed(t.adj_em, 1), "AdjEM"),
+      tile(h("span", null, t.adj_o.toFixed(1), rkT(t.adj_o_rank)), "Offense"),
+      tile(h("span", null, t.adj_d.toFixed(1), rkT(t.adj_d_rank)), "Defense"),
+      tile(h("span", null, t.adj_t.toFixed(1), rkT(t.adj_t_rank)), "Tempo"),
+      tile(h("span", null, t.sos == null ? "—" : signed(t.sos, 1), rkT(t.sos_rank)), "Schedule strength")),
+    h("div", { class: "grid2" },
+      h("div", { class: "card" }, h("h2", null, "Rating by week"), trendBox,
+        h("details", null, h("summary", null, "Show as table"), h("table", null, h("tbody", null,
+          t.history.map((x) => h("tr", null, h("td", { class: "l" }, x.as_of), h("td", null, signed(x.adj_em, 1)), h("td", null, `#${x.rank}`))))))),
+      h("div", { class: "card" }, h("h2", null, "Recent results"), results)),
+    h("div", { class: "card" }, h("h2", null, "Upcoming"),
+      t.upcoming.length ? t.upcoming.map((g) => gameRow(g, { date: true })) : h("p", { class: "muted" }, "No games scheduled.")),
+    h("div", { class: "card" }, h("p", { class: "sub" }, "Opponent-adjusted percentiles across D1 (100 = best; for defense, best at preventing it). " +
+      "The rate shown is the plain season number."), h("div", { class: "grid2" }, statRows)),
+    h("div", { class: "card scroll" }, h("h2", null, "Rotation and availability"), rot),
+  );
+  trend(trendBox, t.history);
+}
+
+function trend(box, hist) {
+  if (hist.length < 2) { box.replaceChildren(h("p", { class: "muted" }, "Not enough weeks yet.")); return; }
+  const W = Math.max(300, box.clientWidth || 520), H = 220, m = { l: 40, r: 14, t: 12, b: 28 };
+  const ts = hist.map((x) => Date.parse(x.as_of)), ys = hist.map((x) => x.adj_em);
+  const span = Math.max(...ys) - Math.min(...ys), pad = Math.max(2, span * 0.15);
+  const y0 = Math.min(...ys) - pad, y1 = Math.max(...ys) + pad;
+  const X = (v) => m.l + (v - ts[0]) / (ts[ts.length - 1] - ts[0]) * (W - m.l - m.r);
+  const Y = (v) => m.t + (y1 - v) / (y1 - y0) * (H - m.t - m.b);
+  const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "AdjEM by week; the table below lists every value." });
+  for (const v of niceTicks(y0, y1, 4))
+    svg.append(s("line", { class: v === 0 ? "avg" : "gridl", x1: m.l, x2: W - m.r, y1: Y(v), y2: Y(v) }),
+      s("text", { x: m.l - 6, y: Y(v) + 4, "text-anchor": "end" }, v > 0 ? "+" + v : v));
+  const fmt = (d) => new Date(d).toLocaleDateString([], { month: "short", day: "numeric", timeZone: "UTC" });
+  svg.append(s("text", { x: X(ts[0]), y: H - 8, "text-anchor": "start" }, fmt(ts[0])),
+    s("text", { x: X(ts[ts.length - 1]), y: H - 8, "text-anchor": "end" }, fmt(ts[ts.length - 1])));
+  svg.append(s("path", { class: "line", d: hist.map((x, i) => `${i ? "L" : "M"}${X(ts[i])},${Y(x.adj_em)}`).join("") }));
+  for (let i = 0; i < hist.length; i++) svg.append(s("circle", { class: "hi", cx: X(ts[i]), cy: Y(ys[i]), r: 4 }));
+  const cross = s("line", { class: "cross", y1: m.t, y2: H - m.b, visibility: "hidden" });
+  svg.append(cross);
+  svg.addEventListener("pointermove", (e) => {
+    const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+    let i = 0;
+    for (let j = 1; j < ts.length; j++) if (Math.abs(X(ts[j]) - p.x) < Math.abs(X(ts[i]) - p.x)) i = j;
+    cross.setAttribute("x1", X(ts[i])); cross.setAttribute("x2", X(ts[i])); cross.setAttribute("visibility", "visible");
+    showTip(e, [h("div", { class: "k" }, `Week of ${fmt(ts[i])}`),
+      h("div", null, h("b", null, signed(hist[i].adj_em, 1)), h("span", { class: "k" }, " AdjEM · "), `#${hist[i].rank}`)]);
+  });
+  svg.addEventListener("pointerleave", () => { cross.setAttribute("visibility", "hidden"); hideTip(); });
+  box.replaceChildren(svg);
+}

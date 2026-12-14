@@ -11,7 +11,37 @@ Data comes from the [CollegeBasketballData API](https://collegebasketballdata.co
 4. `uv run ncaab backfill` loads 2021-22 through the current season.
 5. `uv run ncaab status` shows games per season.
 
-## Daily update
+## Dashboard (always on)
+
+A public dashboard on GitHub Pages, rebuilt twice a day by GitHub Actions (`.github/workflows/daily.yml`):
+
+| Page | What it shows |
+|---|---|
+| Ratings | Every D1 team: AdjEM, AdjO, AdjD, tempo, schedule strength, 7-day rank change, availability flags; an offense-vs-defense chart |
+| Games | The next 7 days, projected at the real venue: score, spread, win probability, and who is missing |
+| Availability | Rotation players who missed recent games or lost minutes |
+| Team (click any team) | Rating by week, opponent-adjusted percentiles, rotation with status, upcoming games, recent results |
+
+Each run does this:
+
+1. Restores the database from the Actions cache.
+2. `uv run ncaab daily`: fetches games and player box scores since the last stored game (2-day overlap), refits the ratings, and refreshes the schedule when it is over 3 days old. About 2 API calls a run, plus 5 for a schedule refresh. On the first run (empty cache) it also loads last season: about 45 calls.
+3. Saves the database back to the cache.
+4. `uv run ncaab site --out site`: builds the static site (no API calls).
+5. Publishes `site/` to GitHub Pages.
+
+**Setup (once):** add the API key as a repository secret, and set Pages to deploy from GitHub Actions. Run the workflow by hand from the Actions tab (or `gh workflow run daily.yml`) to publish right away.
+
+**Preview locally:** `uv run ncaab site`, then `python3 -m http.server 8765 --directory site` and open http://127.0.0.1:8765.
+
+**Availability, not injuries.** The data API has no injury reports. ESPN's public injury feed is checked on every build, but in Dec 2026 it listed no college players at all (59 power-conference rosters, 907 players, zero entries). So availability comes from box scores: a player who does not appear in a box score did not play. A rotation player (15+ minutes a game, 3+ games) is flagged when he missed the team's latest game, missed 2+ in a row, or played under half his usual minutes in each of the last 3. Box scores cannot say why. `uv run ncaab availability [TEAM]` prints the same list.
+
+**Caveats:**
+- The local database and the Actions database count API calls separately. Both draw on the same monthly quota.
+- GitHub turns off scheduled workflows after 60 days with no repository activity. The workflow re-enables itself on every run to prevent this.
+- If the Actions cache is evicted, the next run rebuilds from the API (about 45 calls).
+
+## Daily update (local)
 
 `uv run ncaab update` re-pulls the last 3 days. Each run costs one API call.
 Games that are still unfinished are skipped. The next run picks them up.
@@ -159,19 +189,23 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 
 | Path | Purpose |
 |---|---|
-| `src/ncaab/schema.sql` | Tables `teams`, `team_games`, `raw_game_teams`, `api_calls`, `ratings`, `rating_fits`, `api_ratings`, `schedule`; views `d1_team_games`, `team_season_profile` |
+| `src/ncaab/schema.sql` | Tables `teams`, `team_games`, `raw_game_teams`, `api_calls`, `ratings`, `rating_fits`, `api_ratings`, `schedule`, `player_games`; views `d1_team_games`, `team_season_profile` |
 | `src/ncaab/ratings.py` | Ridge-regression adjusted efficiency and tempo |
 | `src/ncaab/matchup.py` | Game projection, win probability, style flags |
 | `src/ncaab/backtest.py` | Tournament backtest, regular-season holdout, tuning |
 | `src/ncaab/bracket.py` | Bracket files, past-bracket rebuild, Monte Carlo simulation |
 | `src/ncaab/profile.py` | Opponent-adjusted stats, team profiles, head-to-head data |
 | `src/ncaab/schedule.py` | Upcoming games: refresh, next meeting, venue |
+| `src/ncaab/players.py` | Player box scores and availability flags |
+| `src/ncaab/espn.py` | ESPN's unofficial injury feed (fails soft) |
+| `src/ncaab/site.py`, `site_static/` | Static dashboard builder and its front end |
+| `.github/workflows/daily.yml` | Twice-daily update and GitHub Pages deploy |
 | `.claude/skills/scout/` | Claude Code skill: scouting reports from `profile` / `matchup --json` |
 | `brackets/` | Bracket CSV files (`2026.csv` is a real example) |
 | `src/ncaab/flatten.py` | API payload to flat row; possession formula |
 | `src/ncaab/ingest.py` | Date-window fetching, upserts, call logging |
 | `src/ncaab/client.py` | Wrapper over the `cbbd` client with retries |
-| `src/ncaab/cli.py` | `init`, `backfill`, `update`, `status`, `ratings`, `compare`, `matchup`, `profile`, `schedule`, `backtest`, `bracket` |
+| `src/ncaab/cli.py` | `init`, `backfill`, `update`, `status`, `ratings`, `compare`, `matchup`, `profile`, `schedule`, `players`, `availability`, `daily`, `site`, `backtest`, `bracket` |
 | `data/ncaab.duckdb` | The database (not committed) |
 
 ## Data notes
@@ -192,5 +226,5 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 ## Next steps
 
 1. Better priors: account for returning minutes and transfers, not just last season's rating.
-2. Player-level data (minutes, usage) so scouting reports can name who drives each strength.
-3. A Streamlit page for picking matchups during the tournament.
+2. Use player data in scouting reports: name who drives each strength, and adjust projections for missing players.
+3. A bracket page on the dashboard once the field is set.

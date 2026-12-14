@@ -1,0 +1,126 @@
+{
+ "gameId": 375713,
+ "season": 2027,
+ "seasonLabel": "20262027",
+ "seasonType": "regular",
+ "startDate": "2026-12-09 00:00:00+00:00",
+ "startTimeTbd": false,
+ "teamId": 118,
+ "team": "Illinois",
+ "conference": "Big Ten",
+ "opponentId": 173,
+ "opponent": "Minnesota",
+ "opponentConference": "Big Ten",
+ "neutralSite": false,
+ "isHome": false,
+ "conferenceGame": true,
+ "gameType": "STD",
+ "gameMinutes": 40,
+ "gamePace": 72,
+ "players": [
+  {
+   "rebounds": {
+    "total": 6,
+    "defensive": 5,
+    "offensive": 1
+   },
+   "freeThrows": {
+    "pct": 0,
+    "attempted": 0,
+    "made": 0
+   },
+   "threePointFieldGoals": {
+    "pct": 33.3,
+    "attempted": 6,
+    "made": 2
+   },
+   "twoPointFieldGoals": {
+    "pct": 66.7,
+    "attempted": 3,
+    "made": 2
+   },
+   "fieldGoals": {
+    "pct": 44.4,
+    "attempted": 9,
+    "made": 4
+   },
+   "offensiveReboundPct": 16.7,
+   "freeThrowRate": 0,
+   "gameScore": 11.6,
+   "trueShootingPct": 55.6,
+   "effectiveFieldGoalPct": 55.6,
+   "netRating": 33.7,
+   "defensiveRating": 106.3,
+   "offensiveRating": 140,
+   "usage": 14.5,
+   "blocks": 1,
+   "steals": 1,
+   "assists": 4,
+   "fouls": 1,
+   "turnovers": 0,
+   "points": 10,
+   "minutes": 29,
+   "ejected": false,
+   "starter": true,
+   "position": "C",
+   "name": "Tomislav Ivisic",
+   "athleteSourceId": "5214642",
+   "athleteId": 5640,
+   "assistsTurnoverRatio": null
+  },
+  {
+   "rebounds": {
+    "total": 4,
+    "defensive": 4,
+    "offensive": 0
+   },
+   "freeThrows": {
+    "pct": 0,
+    "attempted": 0,
+    "made": 0
+   },
+   "threePointFieldGoals": {
+    "pct": 28.6,
+    "attempted": 7,
+    "made": 2
+   },
+   "twoPointFieldGoals": {
+    "pct": 0,
+    "attempted": 2,
+    "made": 0
+   },
+   "fieldGoals": {
+    "pct": 22.2,
+    "attempted": 9,
+    "made": 2
+   },
+   "offensiveReboundPct": 0,
+   "freeThrowRate": 0,
+   "gameScore": 5.4,
+   "trueShootingPct": 33.3,
+   "effectiveFieldGoalPct": 33.3,
+   "netRating": -7.2,
+   "defensiveRating": 104.9,
+   "offensiveRating": 97.7,
+   "usage": 15.6,
+   "blocks": 0,
+   "steals": 2,
+   "assists": 3,
+   "fouls": 1,
+   "turnovers": 0,
+   "points": 6,
+   "minutes": 27,
+   "ejected": false,
+   "starter": true,
+   "position": "",
+   "name": "Ethan Brown",
+   "athleteSourceId": "5325990",
+   "athleteId": 224737,
+   "assistsTurnoverRatio": null
+  }
+ ],
+ "tournament": null,
+ "teamSeed": null,
+ "opponentSeed": null,
+ "notes": null
+}
