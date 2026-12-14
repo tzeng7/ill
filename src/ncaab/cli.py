@@ -457,6 +457,49 @@ def cmd_bracket(args) -> None:
         con.close()
 
 
+def cmd_lines(args) -> None:
+    from ncaab import lines
+    seasons = list(range(args.first, args.last + 1))
+    con = db.connect()
+    _check_budget(con, lines.planned_calls(seasons), args.force)
+    api = _source()
+    for s in seasons:
+        print(f"season {s}")
+        calls, rows = lines.ingest_season(api, con, s, progress=True)
+        print(f"  done: {rows} lines from {calls} calls")
+    con.close()
+
+
+def cmd_market(args) -> None:
+    import pandas as pd
+    from ncaab import market
+    seasons = list(range(args.first, args.last + 1))
+    con = db.connect()
+    d = market.run(con, seasons)
+    con.close()
+    if d.empty:
+        sys.exit("error: no lines stored for these seasons. Run `ncaab lines` first.")
+    pd.set_option("display.width", 160)
+    print(f"Model refit each game day vs consensus closing line, seasons {seasons[0]}-{seasons[-1]}.")
+    print("info slope: share of the model's gap from the line that shows up in results (0 = none).")
+    print("move slope: share of the model's gap from the opener that the line moved by close.\n")
+    for kind in ("spread", "total"):
+        print(f"== {kind} ==")
+        acc = d.groupby("phase").apply(market.accuracy, kind=kind, include_groups=False)
+        acc.loc["all"] = market.accuracy(d, kind)
+        print(acc.round(3).to_string())
+        print(f"\nleave-one-season-out blend: {market.blend(d, kind).round(3).to_dict()}")
+        print(f"\nbetting the model's side at the close (break-even {market.BREAKEVEN:.1%} at -110):")
+        print(market.picks(d, kind).round(3).to_string(index=False))
+        vo = market.vs_open(d, kind)
+        if not vo.empty:
+            print(f"\nagainst the opening line ({vo['games']} games with one, seasons {vo['seasons']}):")
+            print(vo.drop(["games", "seasons"]).astype(float).round(3).to_string())
+            print("\nbetting the model's side at the open:")
+            print(market.picks(d, kind, line="open").round(3).to_string(index=False))
+        print()
+
+
 def cmd_status(args) -> None:
     con = db.connect()
     print(f"database: {db.db_path()}")
@@ -580,6 +623,17 @@ def main(argv: list[str] | None = None) -> None:
     t.add_argument("--half-lives", type=float, nargs="+", default=[0],
                    help="days; 0 = no recency weighting")
     t.set_defaults(fn=cmd_backtest)
+
+    ln = sub.add_parser("lines", help="fetch past betting lines (for `market`)")
+    ln.add_argument("--first", type=int, default=2022)
+    ln.add_argument("--last", type=int, default=current_season() - 1)
+    ln.add_argument("--force", action="store_true")
+    ln.set_defaults(fn=cmd_lines)
+
+    mk = sub.add_parser("market", help="test the model against closing betting lines")
+    mk.add_argument("--first", type=int, default=2022)
+    mk.add_argument("--last", type=int, default=current_season() - 1)
+    mk.set_defaults(fn=cmd_market)
 
     pr = sub.add_parser("profile", help="one team's strengths, weaknesses, and style")
     pr.add_argument("team")

@@ -84,10 +84,6 @@ def residuals(con: duckdb.DuckDBPyConnection, season: int, start: date, end: dat
         g = games[games["start_date"].dt.date == day].reset_index(drop=True)
         f = ratings.fit(con, season, as_of=day - timedelta(days=1))
         p = predict_games(f, g)
-        keep = g["team_id"].isin(f.ratings["team_id"]) & g["opponent_id"].isin(f.ratings["team_id"])
-        p["game_id"] = g.loc[keep, "game_id"].to_numpy()
-        p["team_id"] = g.loc[keep, "team_id"].to_numpy()
-        p["opponent_id"] = g.loc[keep, "opponent_id"].to_numpy()
         m = missing_shares(con, season, day)
         p = p.merge(m, on=["game_id", "team_id"], how="inner")
         p = p.merge(m.rename(columns={"team_id": "opponent_id", "missing": "opp_missing"}),

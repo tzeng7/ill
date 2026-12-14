@@ -186,6 +186,27 @@ Results, 2022–2026, 335 tournament games, current defaults:
 - Without a prior, ridge 100 beat the first guess of 250 on the regular-season holdout (2.6 standard errors) and on the tournament (3.1 standard errors).
 - Recency weighting (`--half-life`) helped slightly on the holdout but hurt on the tournament, so it stays off.
 
+### Against betting lines
+
+```
+uv run ncaab lines --first 2022 --last 2026    # about 30 API calls, once
+uv run ncaab market --first 2022 --last 2026   # no API calls, about 40 seconds
+```
+
+`market` refits the ratings every game day from games before that day, then compares each prediction with the closing line (the mean across sportsbooks the API lists). Run Dec 14, 2026, on 26,583 games:
+
+| | Model error | Closing-line error | Model adds to the line? |
+|---|---|---|---|
+| Spread, Nov–Dec | 12.15 pts | 11.64 pts | a little: slope 0.19 ± 0.03 |
+| Spread, Jan–Mar | 11.07 pts | 10.87 pts | no: −0.04 ± 0.04 |
+| Spread, NCAA tournament | 11.84 pts | 11.63 pts | no: −0.17 ± 0.34 |
+| Total, all | 16.94 pts | 16.52 pts | no: −0.07 ± 0.03 |
+
+- The closing line beats the model everywhere. Blending the two (leave one season out) improves on the line by 0.005 points: nothing.
+- Betting the model's side at the close wins 49–51% in every gap bucket except 6+ points (53.9% ± 2.7%, 1,373 bets). That's not reliably above the 52.4% break-even at −110.
+- Against the opening spread (7,315 games with an opener, 2025–26) the model does add information: slope 0.34 ± 0.05, and the line moves 11% of the way toward the model by close. Still, the opener's error is lower than the model's (11.32 vs 11.43), and no gap bucket at the open clears break-even reliably.
+- The slope is the share of the model's gap from the line (model − line) that shows up in the result (actual − line). 0 means the line already knows everything the model knows.
+
 ## Preseason priors
 
 Each team starts the season at 80% of its rating from the end of last season, relative to the D1 average. This season's games then pull the team away from that starting point. The pull toward the start is fixed, worth about 4 games of possessions, so its share of the rating fades as games pile up. Teams with no D1 games last season start at average. Tempo works the same way.
@@ -208,10 +229,11 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 
 | Path | Purpose |
 |---|---|
-| `src/ncaab/schema.sql` | Tables `teams`, `team_games`, `raw_game_teams`, `api_calls`, `ratings`, `rating_fits`, `api_ratings`, `schedule`, `player_games`; views `d1_team_games`, `team_season_profile` |
+| `src/ncaab/schema.sql` | Tables `teams`, `team_games`, `raw_game_teams`, `api_calls`, `ratings`, `rating_fits`, `api_ratings`, `schedule`, `player_games`, `lines`; views `d1_team_games`, `team_season_profile` |
 | `src/ncaab/ratings.py` | Ridge-regression adjusted efficiency and tempo |
 | `src/ncaab/matchup.py` | Game projection, win probability, style flags |
 | `src/ncaab/backtest.py` | Tournament backtest, regular-season holdout, tuning |
+| `src/ncaab/lines.py`, `market.py` | Past betting lines; the model tested against them |
 | `src/ncaab/bracket.py` | Bracket files, past-bracket rebuild, Monte Carlo simulation |
 | `src/ncaab/profile.py` | Opponent-adjusted stats, team profiles, head-to-head data |
 | `src/ncaab/schedule.py` | Upcoming games: refresh, next meeting, venue |
@@ -224,7 +246,7 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 | `src/ncaab/flatten.py` | API payload to flat row; possession formula |
 | `src/ncaab/ingest.py` | Date-window fetching, upserts, call logging |
 | `src/ncaab/client.py` | Wrapper over the `cbbd` client with retries |
-| `src/ncaab/cli.py` | `init`, `backfill`, `update`, `status`, `ratings`, `compare`, `matchup`, `profile`, `schedule`, `players`, `availability`, `daily`, `site`, `backtest`, `bracket` |
+| `src/ncaab/cli.py` | `init`, `backfill`, `update`, `status`, `ratings`, `compare`, `matchup`, `profile`, `schedule`, `players`, `availability`, `daily`, `site`, `backtest`, `bracket`, `lines`, `market` |
 | `data/ncaab.duckdb` | The database (not committed) |
 
 ## Data notes

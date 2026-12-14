@@ -70,6 +70,8 @@ def predict_games(f: ratings.Fit, games: pd.DataFrame, margin_sd: float = MARGIN
     eff_b = b["adj_o"].to_numpy() + a["adj_d"].to_numpy() - f.avg_eff - f.hca * site
     pred = (eff_a - eff_b) * poss / 100
     out = pd.DataFrame({
+        "game_id": g["game_id"].to_numpy(),
+        "team_id": g["team_id"].to_numpy(), "opponent_id": g["opponent_id"].to_numpy(),
         "season": g["season"].to_numpy(),
         "date": g["start_date"].dt.date.to_numpy(),
         "team": a["team"].to_numpy(), "opponent": b["team"].to_numpy(),
@@ -77,6 +79,8 @@ def predict_games(f: ratings.Fit, games: pd.DataFrame, margin_sd: float = MARGIN
         "pred_margin": pred,
         "margin": (g["pts"] - g["opp_pts"]).to_numpy(),
         "pred_poss": poss, "poss": g["poss"].to_numpy(),
+        "pred_total": (eff_a + eff_b) * poss / 100,
+        "total": (g["pts"] + g["opp_pts"]).to_numpy(),
     })
     out["p_win"] = [0.5 * math.erfc(-m / margin_sd / math.sqrt(2)) for m in pred]
     out["won"] = (out["margin"] > 0).astype(int)

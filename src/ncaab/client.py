@@ -29,6 +29,7 @@ class CbbdSource:
         self._games = cbbd.GamesApi(self._client)
         self._teams = cbbd.TeamsApi(self._client)
         self._ratings = cbbd.RatingsApi(self._client)
+        self._lines = cbbd.LinesApi(self._client)
         self._retries = retries
 
     def _call(self, fn, **kwargs):
@@ -61,3 +62,8 @@ class CbbdSource:
 
     def get_adjusted_efficiency(self, season: int) -> list:
         return self._call(self._ratings.get_adjusted_efficiency, season=season)
+
+    def get_lines(self, start_date_range: datetime, end_date_range: datetime) -> list:
+        """Betting lines per game, one entry per sportsbook."""
+        return self._call(self._lines.get_lines,
+                          start_date_range=start_date_range, end_date_range=end_date_range)

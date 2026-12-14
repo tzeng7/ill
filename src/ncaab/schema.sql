@@ -204,3 +204,22 @@ CREATE TABLE IF NOT EXISTS api_ratings (
     fetched_at  TIMESTAMP NOT NULL DEFAULT current_timestamp,
     PRIMARY KEY (season, team_id)
 );
+
+-- Betting lines, one row per game per sportsbook. `spread` is the home team's
+-- line: -5.5 means home favored by 5.5. Closing values; *_open are the openers.
+CREATE TABLE IF NOT EXISTS lines (
+    game_id          INTEGER NOT NULL,
+    provider         VARCHAR NOT NULL,
+    season           INTEGER NOT NULL,
+    start_date       TIMESTAMP NOT NULL,   -- UTC
+    home_team_id     INTEGER,
+    away_team_id     INTEGER,
+    spread           DOUBLE,
+    over_under       DOUBLE,
+    spread_open      DOUBLE,
+    over_under_open  DOUBLE,
+    home_moneyline   DOUBLE,
+    away_moneyline   DOUBLE,
+    fetched_at       TIMESTAMP NOT NULL DEFAULT current_timestamp,
+    PRIMARY KEY (game_id, provider)
+);
