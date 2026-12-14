@@ -51,11 +51,26 @@ The report shows the projected score, margin, win probability, both teams' ratin
 - **Formula:** possessions = `adj_t_A + adj_t_B − avg_tempo`; A pts/100 = `adj_o_A + adj_d_B − avg_eff (± hca)`.
 - **Win probability:** `Φ(margin / 11.4)`. The 11.4 minimizes log loss on 12,959 regular-season games predicted from earlier ratings (see Backtest). Override it with `--sd`.
 - **Team names:** matching ignores case and punctuation (`st johns` finds St. John's), and typos get suggestions.
-- **Limitation:** the Four Factors in the report are raw season numbers, not adjusted for opponent strength.
+- **Four Factors:** adjusted for opponents (see Team profiles). `--json` prints everything, including all 10 stats head to head.
 
 Columns: `adj_o` / `adj_d` = points scored / allowed per 100 possessions against an average D1 team (lower `adj_d` is better); `adj_em` = `adj_o − adj_d`; `adj_t` = possessions per 40 minutes against an average D1 team.
 
-Raw Four Factors and style stats per team-season are in the `team_season_profile` view.
+Raw (unadjusted) Four Factors and style stats per team-season are in the `team_season_profile` view.
+
+## Team profiles and the scout skill
+
+```
+uv run ncaab profile Illinois           # strengths, weaknesses, style
+uv run ncaab profile Illinois --json    # the same, as data
+```
+
+`profile` lists every stat where a team ranks in the top 20% of D1 (strength) or bottom 20% (weakness), on offense and defense, plus style stats and schedule strength.
+
+**Opponent adjustment.** Ten stats are each fit with the same additive ridge model as the ratings: eFG%, turnover rate, offensive rebound rate, free throw rate, 3P%, 2P%, steal rate, block rate, 3-point attempt rate, and assisted share. A team that has played weak defenses no longer looks like a great shooting team. Each stat's value means "against an average D1 opponent".
+
+Checked out of sample (fit Dec 15 and Feb 1, 2023–2026, predict each game's rates over the next 30 days, 20,754 team-games): the adjusted stats cut prediction error by 5.9–9.1% against the raw season numbers, on all 10 stats. The ridge strength (8 games) was picked on the same check; 4–16 all do about as well.
+
+**Scout skill.** `.claude/skills/scout/SKILL.md` is a Claude Code skill for this project. Ask Claude to "scout Illinois vs Houston" or "break down Duke's strengths and weaknesses", or type `/scout Illinois Houston`. It runs `matchup --json` or `profile --json`, and writes a report: bottom line, each team's identity, the key battles where strengths meet weaknesses, how each team wins, and caveats. It uses only the numbers the command returns.
 
 ## Bracket simulator
 
@@ -145,11 +160,13 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 | `src/ncaab/matchup.py` | Game projection, win probability, style flags |
 | `src/ncaab/backtest.py` | Tournament backtest, regular-season holdout, tuning |
 | `src/ncaab/bracket.py` | Bracket files, past-bracket rebuild, Monte Carlo simulation |
+| `src/ncaab/profile.py` | Opponent-adjusted stats, team profiles, head-to-head data |
+| `.claude/skills/scout/` | Claude Code skill: scouting reports from `profile` / `matchup --json` |
 | `brackets/` | Bracket CSV files (`2026.csv` is a real example) |
 | `src/ncaab/flatten.py` | API payload to flat row; possession formula |
 | `src/ncaab/ingest.py` | Date-window fetching, upserts, call logging |
 | `src/ncaab/client.py` | Wrapper over the `cbbd` client with retries |
-| `src/ncaab/cli.py` | `init`, `backfill`, `update`, `status`, `ratings`, `compare`, `matchup`, `backtest`, `bracket` |
+| `src/ncaab/cli.py` | `init`, `backfill`, `update`, `status`, `ratings`, `compare`, `matchup`, `profile`, `backtest`, `bracket` |
 | `data/ncaab.duckdb` | The database (not committed) |
 
 ## Data notes
@@ -169,6 +186,6 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 
 ## Next steps
 
-1. Opponent-adjusted Four Factors and style profiles.
-2. Better priors: account for returning minutes and transfers, not just last season's rating.
+1. Better priors: account for returning minutes and transfers, not just last season's rating.
+2. Player-level data (minutes, usage) so scouting reports can name who drives each strength.
 3. A Streamlit page for picking matchups during the tournament.

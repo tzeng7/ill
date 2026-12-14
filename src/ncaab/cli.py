@@ -139,8 +139,43 @@ def cmd_matchup(args) -> None:
                             home=args.home, as_of=args.as_of, margin_sd=args.sd)
     except (LookupError, ValueError) as e:
         sys.exit(f"error: {e}")
-    print(matchup.format_report(m))
+    if args.json:
+        import json
+        print(json.dumps(matchup.matchup_data(con, m), indent=1))
+    else:
+        print(matchup.format_report(m))
     con.close()
+
+
+def cmd_profile(args) -> None:
+    import json
+    from ncaab import matchup, profile
+    con = db.connect()
+    try:
+        as_of = args.as_of or matchup.latest_as_of(con, args.season)
+        tid = matchup.find_team(con, args.season, as_of, args.team)
+        p = profile.team_profile(con, args.season, as_of, tid)
+    except (LookupError, ValueError) as e:
+        sys.exit(f"error: {e}")
+    finally:
+        con.close()
+    if args.json:
+        print(json.dumps(p, indent=1))
+        return
+    r = p["rating"]
+    print(f"{p['team']} ({p['conference']}), ratings through {p['as_of']}")
+    print(f"  rank {r['rank']}, adj_em {r['adj_em']:+.1f} | offense {r['adj_o']:.1f} ({r['adj_o_pctile']} pct) | "
+          f"defense {r['adj_d']:.1f} ({r['adj_d_pctile']} pct) | tempo {r['adj_t']:.1f} ({r['adj_t_pctile']} pct)")
+    print(f"  {p['record_vs_d1']} vs D1, {p['vs_top50']} vs top 50, schedule strength "
+          f"{p['schedule_strength']:+.1f} (mean opponent adj_em)\n")
+    fmt = lambda x: f"{x['label']} ({x['side']}): {x['pctile']} pct, {x['raw']:.3f} raw"
+    print("  Strengths:"); print("\n".join(f"    + {fmt(x)}" for x in p["strengths"]) or "    (none)")
+    print("  Weaknesses:"); print("\n".join(f"    - {fmt(x)}" for x in p["weaknesses"]) or "    (none)")
+    print("  Style:")
+    for x in p["stats"]:
+        if x["kind"] == "style":
+            print(f"    . {x['label']} ({x['side']}): {x['pctile']} pct (100 = most)")
+    print("\n  Percentiles: opponent-adjusted, 100 = best in D1 for that side.")
 
 
 def cmd_backtest(args) -> None:
@@ -302,6 +337,7 @@ def main(argv: list[str] | None = None) -> None:
     m.add_argument("--as-of", type=date.fromisoformat, default=None,
                    help="use the ratings saved for this date; default: latest")
     m.add_argument("--sd", type=float, default=11.4, help="margin SD for win probability")
+    m.add_argument("--json", action="store_true", help="print all matchup data as JSON")
     m.set_defaults(fn=cmd_matchup)
 
     t = sub.add_parser("backtest", help="score frozen ratings on past NCAA tournaments")
@@ -320,6 +356,13 @@ def main(argv: list[str] | None = None) -> None:
     t.add_argument("--half-lives", type=float, nargs="+", default=[0],
                    help="days; 0 = no recency weighting")
     t.set_defaults(fn=cmd_backtest)
+
+    pr = sub.add_parser("profile", help="one team's strengths, weaknesses, and style")
+    pr.add_argument("team")
+    pr.add_argument("--season", type=int, default=current_season())
+    pr.add_argument("--as-of", type=date.fromisoformat, default=None)
+    pr.add_argument("--json", action="store_true")
+    pr.set_defaults(fn=cmd_profile)
 
     k = sub.add_parser("bracket", help="simulate an NCAA tournament bracket")
     k.add_argument("file", nargs="?", help="bracket CSV: region,seed,team")

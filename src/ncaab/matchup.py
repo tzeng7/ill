@@ -130,33 +130,17 @@ FACTORS = [
 
 
 def _profiles(con, season: int, as_of: date) -> pd.DataFrame:
-    """Raw season profiles through as_of, with D1 percentiles (100 = best in D1)."""
-    p = con.execute("""
-        SELECT team_id,
-          (sum(fgm) + 0.5*sum(fg3m)) / sum(fga)           AS efg,
-          sum(tov) / sum(poss)                             AS tov_pct,
-          sum(oreb) / (sum(oreb) + sum(opp_dreb))          AS orb_pct,
-          sum(fta) / sum(fga)                              AS ft_rate,
-          (sum(opp_fgm) + 0.5*sum(opp_fg3m)) / sum(opp_fga) AS def_efg,
-          sum(opp_tov) / sum(poss)                         AS def_tov_pct,
-          sum(opp_oreb) / (sum(opp_oreb) + sum(dreb))      AS def_orb_pct,
-          sum(opp_fta) / sum(opp_fga)                      AS def_ft_rate,
-          sum(fg3a) / sum(fga)                             AS fg3a_rate,
-          sum(opp_fg3a) / sum(opp_fga)                     AS def_fg3a_rate,
-          sum(fg3m) / nullif(sum(fg3a), 0)                 AS fg3_pct
-        FROM d1_team_games WHERE season = ? AND start_date::DATE <= ?
-        GROUP BY team_id
-    """, [season, as_of]).df().set_index("team_id")
-    pct = pd.DataFrame(index=p.index)
-    for _, off, dfn, higher_good in FACTORS:
-        pct[off] = 100 * p[off].rank(pct=True, ascending=higher_good)
-        # For the defense, "good" is the opposite direction of the offense column,
-        # except turnovers where forcing more is good (also the opposite direction).
-        pct[dfn] = 100 * p[dfn].rank(pct=True, ascending=not higher_good)
-    # Style columns: percentile of the raw value (100 = most), no good/bad sense.
-    for col in ("fg3a_rate", "def_fg3a_rate", "fg3_pct"):
-        pct[col] = 100 * p[col].rank(pct=True)
-    return p.join(pct.add_suffix("_pctile"))
+    """Opponent-adjusted profiles (profile.py) under the column names style_report uses.
+
+    Percentiles: 100 = best in D1 for that side; style columns: 100 = most.
+    """
+    from . import profile
+    t, _ = profile.adjusted(con, season, as_of)
+    p = pd.DataFrame(index=t.index)
+    for key in ("efg", "tov_pct", "orb_pct", "ft_rate", "fg3a_rate", "fg3_pct"):
+        p[key], p[f"{key}_pctile"] = t[f"{key}_off"], t[f"{key}_off_pct"]
+        p[f"def_{key}"], p[f"def_{key}_pctile"] = t[f"{key}_def"], t[f"{key}_def_pct"]
+    return p
 
 
 def _ord(x: float) -> str:
@@ -263,5 +247,31 @@ def format_report(m: Matchup) -> str:
                          f"  vs {r['def_value']:>7.3f} ({r['def_pctile']:>3.0f})   {r['verdict']}")
     lines += ["", "  Style flags:"]
     lines += [f"    - {f}" for f in m.flags] or ["    (none)"]
-    lines += ["", "  Note: Four Factors are raw season numbers, not adjusted for opponents."]
+    lines += ["", "  Four Factors are adjusted for opponents: what each side does against an average D1 team."]
     return "\n".join(lines)
+
+
+def matchup_data(con: duckdb.DuckDBPyConnection, m: Matchup) -> dict:
+    """Everything about a matchup as plain data (JSON-ready), for tools and the scout skill."""
+    from . import profile
+    table, mus = profile.adjusted(con, m.season, m.as_of)
+    side = lambda s: {"team": s.team, "rank": s.rank, "projected_pts": round(s.pts, 1),
+                      "projected_pts_per_100": round(s.eff, 1), "win_prob": round(s.win_prob, 3)}
+    names = {m.a.team_id: m.a.team, m.b.team_id: m.b.team}
+    h2h = profile.head_to_head(table, mus, m.a.team_id, m.b.team_id)
+    for r in h2h:
+        r["offense"], r["defense"] = names[r.pop("offense_team_id")], names[r.pop("defense_team_id")]
+        r["verdict"] = "style" if r["style"] else _classify(r["off_pctile"], r["def_pctile"])
+    return {
+        "season": m.season, "as_of": str(m.as_of), "site": m.site,
+        "projection": {"possessions": round(m.possessions, 1), "margin_for_a": round(m.margin, 1),
+                       "a": side(m.a), "b": side(m.b)},
+        "a": profile.team_profile(con, m.season, m.as_of, m.a.team_id, table),
+        "b": profile.team_profile(con, m.season, m.as_of, m.b.team_id, table),
+        "head_to_head": h2h,
+        "flags": m.flags,
+        "notes": ["Stats are opponent-adjusted (profile.py); 'raw' is the plain season number.",
+                  "Percentiles are across all D1 teams; 100 = best for that side, or most for style stats.",
+                  "Ratings start from 80% of last season and fade toward this season's games.",
+                  "No player-level data: injuries, transfers, and lineups are not reflected."],
+    }
