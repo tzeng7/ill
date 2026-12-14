@@ -1,0 +1,342 @@
+"""Command line: `uv run ncaab <command>`."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from datetime import date, timedelta
+
+from dotenv import load_dotenv
+
+from ncaab import db, ingest
+
+
+def current_season(today: date | None = None) -> int:
+    """Season label for a date. Games from Aug-Dec belong to the next year's season."""
+    today = today or date.today()
+    return today.year + 1 if today.month >= 8 else today.year
+
+
+def monthly_limit() -> int:
+    return int(os.environ.get("NCAAB_MONTHLY_LIMIT", "1000"))
+
+
+def _source():
+    from ncaab.client import CbbdSource, MissingApiKey
+    try:
+        return CbbdSource()
+    except MissingApiKey as e:
+        sys.exit(f"error: {e}")
+
+
+def _check_budget(con, needed: int, force: bool) -> None:
+    used = ingest.calls_this_month(con)
+    limit = monthly_limit()
+    print(f"API calls: {used} used this month, about {needed} needed, limit {limit}.")
+    if used + needed > limit and not force:
+        sys.exit("error: this would exceed the monthly limit. Use fewer seasons or pass --force.")
+
+
+def cmd_init(args) -> None:
+    con = db.connect()
+    print(f"Database ready at {db.db_path()}")
+    con.close()
+
+
+def cmd_backfill(args) -> None:
+    seasons = list(range(args.first, args.last + 1))
+    needed = ingest.planned_calls(seasons)
+    if args.dry_run:
+        for s in seasons:
+            start, end = ingest.season_window(s)
+            n = len(list(ingest.windows(start, end))) + 1
+            print(f"season {s}: {start} -> {end}, {n} calls")
+        print(f"total: {needed} calls (before any window splitting)")
+        return
+    con = db.connect()
+    _check_budget(con, needed, args.force)
+    api = _source()
+    for s in seasons:
+        print(f"season {s}")
+        n_teams = ingest.ingest_teams(api, con, s)
+        print(f"  {n_teams} teams")
+        start, end = ingest.season_window(s)
+        end = min(end, date.today() + timedelta(days=1))
+        if start >= end:
+            print("  season has not started")
+            continue
+        r = ingest.ingest_range(api, con, start, end, progress=True)
+        print(f"  done: {r.rows_stored} team-game rows from {r.calls} calls")
+    con.close()
+
+
+def cmd_update(args) -> None:
+    con = db.connect()
+    end = date.today() + timedelta(days=1)
+    start = end - timedelta(days=args.days + 1)
+    _check_budget(con, len(list(ingest.windows(start, end))), args.force)
+    api = _source()
+    r = ingest.ingest_range(api, con, start, end, progress=True)
+    print(f"update {start} -> {end}: {r.rows_stored} rows stored, "
+          f"{r.rows_skipped_incomplete} unfinished games skipped, {r.calls} calls")
+    con.close()
+
+
+POWER_CONFS = ["ACC", "Big Ten", "Big 12", "SEC", "Big East"]
+
+
+def cmd_ratings(args) -> None:
+    from ncaab import ratings
+    con = db.connect()
+    f = ratings.fit(con, args.season, as_of=args.as_of, lam=args.ridge,
+                    half_life_days=args.half_life)
+    ratings.save(con, f)
+    print(f"season {f.season}, games through {f.as_of}: {f.n_games} D1 games, "
+          f"{len(f.ratings)} teams")
+    print(f"D1 average: {f.avg_eff:.1f} pts/100, tempo {f.avg_tempo:.1f}; "
+          f"home edge {2 * f.hca:.1f} pts/100 in margin")
+    r = f.ratings
+    if not args.all:
+        r = r[r["conference"].isin(args.confs)]
+    cols = ["rank", "team", "conference", "games", "adj_em", "adj_o", "adj_d", "adj_t"]
+    print(r[cols].head(args.top).to_string(index=False, float_format=lambda x: f"{x:.1f}"))
+    con.close()
+
+
+def cmd_compare(args) -> None:
+    """Fetch the API's adjusted ratings (1 call) and compare them with ours."""
+    con = db.connect()
+    _check_budget(con, 1, args.force)
+    n = ingest.ingest_api_ratings(_source(), con, args.season)
+    print(f"stored {n} API ratings for {args.season}")
+    df = con.execute("""
+        SELECT r.team, r.conference, r.rank, r.adj_em, a.net_rating,
+               r.adj_o, a.off_rating, r.adj_d, a.def_rating
+        FROM ratings r JOIN api_ratings a USING (season, team_id)
+        WHERE r.season = ? AND r.as_of = (SELECT max(as_of) FROM ratings WHERE season = ?)
+    """, [args.season, args.season]).df()
+    if df.empty:
+        sys.exit("error: run `ncaab ratings` for this season first")
+    print(f"matched {len(df)} teams")
+    for ours, theirs in [("adj_em", "net_rating"), ("adj_o", "off_rating"), ("adj_d", "def_rating")]:
+        print(f"  {ours} vs API {theirs}: correlation {df[ours].corr(df[theirs]):.3f}, "
+              f"mean gap {(df[ours] - df[theirs]).mean():+.1f}")
+    df["gap"] = df["adj_em"] - df["net_rating"]
+    print("largest net-rating disagreements:")
+    big = df.reindex(df["gap"].abs().sort_values(ascending=False).index).head(8)
+    print(big[["team", "conference", "rank", "adj_em", "net_rating", "gap"]]
+          .to_string(index=False, float_format=lambda x: f"{x:.1f}"))
+    con.close()
+
+
+def cmd_matchup(args) -> None:
+    from ncaab import matchup
+    con = db.connect()
+    try:
+        m = matchup.matchup(con, args.team_a, args.team_b, args.season,
+                            home=args.home, as_of=args.as_of, margin_sd=args.sd)
+    except (LookupError, ValueError) as e:
+        sys.exit(f"error: {e}")
+    print(matchup.format_report(m))
+    con.close()
+
+
+def cmd_backtest(args) -> None:
+    from ncaab import backtest as bt
+    con = db.connect()
+    seasons = list(range(args.first, args.last + 1))
+    f2 = lambda x: f"{x:.3f}"
+    if args.tune:
+        print(f"regular-season holdout, {len(seasons)} seasons: fit at "
+              f"{', '.join(f'{m}/{d}' for m, d in bt.HOLDOUT_CUTOFFS)}, "
+              f"predict the next {bt.HOLDOUT_DAYS} days (sorted by margin RMSE)")
+        t = bt.tune(con, seasons, args.ridges, [None if h == 0 else h for h in args.half_lives],
+                    margin_sd=args.sd)
+        print(t.to_string(index=False, float_format=f2))
+        con.close()
+        return
+    p = bt.tournament(con, seasons, lam=args.ridge, half_life_days=args.half_life,
+                      margin_sd=args.sd)
+    print(f"NCAA tournament, ratings frozen the day before the First Four "
+          f"(ridge {args.ridge:g}, half-life {args.half_life or 'off'}, sd {args.sd:g})")
+    rows = [{"season": s, **bt.score(g).__dict__} for s, g in p.groupby("season")]
+    rows.append({"season": "all", **bt.score(p).__dict__})
+    import pandas as pd
+    print(pd.DataFrame(rows).to_string(index=False, float_format=f2))
+    print("\nfavorite's predicted win chance vs how often favorites won:")
+    print(bt.calibration_table(p).to_string(index=False, float_format=f2))
+    p["fav_p"] = p["p_win"].where(p["p_win"] >= 0.5, 1 - p["p_win"])
+    up = p[(p["pred_margin"] > 0) != (p["margin"] > 0)].nlargest(args.upsets, "fav_p")
+    if len(up):
+        print(f"\nbiggest upsets (favorite's predicted win chance):")
+        for r in up.itertuples():
+            fav, dog = (r.team, r.opponent) if r.pred_margin > 0 else (r.opponent, r.team)
+            print(f"  {r.season}  {dog} beat {fav}  ({r.fav_p:.0%}, predicted by "
+                  f"{abs(r.pred_margin):.1f}, lost by {abs(r.margin):.0f})")
+    con.close()
+
+
+def _print_advancement(adv, top: int, actual=None) -> None:
+    from ncaab.bracket import ROUNDS
+    t = adv.head(top).copy()
+    for c in ROUNDS[1:]:
+        t[c] = (100 * t[c]).map(lambda x: "<0.1" if 0 < x < 0.05 else f"{x:.1f}")
+    cols = ["team", "region", "seed", "rank", "adj_em", *ROUNDS[1:]]
+    if actual is not None:
+        t["actual"] = t["team_id"].map(actual).map(
+            lambda k: "First Four" if k < 0 else ("Champion" if k == 6 else f"lost {ROUNDS[k]}"))
+        cols.append("actual")
+    print("chance (%) of reaching each round:")
+    print(t[cols].to_string(index=False, float_format=lambda x: f"{x:.1f}"))
+
+
+def cmd_bracket(args) -> None:
+    from ncaab import backtest as bt, bracket as br, matchup, ratings
+    con = db.connect()
+    try:
+        if args.backtest:
+            sc, ch = br.backtest(con, list(range(args.first, args.last + 1)), args.sims, args.sd)
+            g = sc.groupby("round", sort=False)[["brier", "brier_equal"]].mean()
+            g["skill"] = 1 - g["brier"] / g["brier_equal"]
+            print(f"bracket backtest {args.first}-{args.last}, ratings frozen before the First Four")
+            print("Brier score of the chance of reaching each round (brier_equal = every team "
+                  "equal; skill = share of that error removed):")
+            print(g.to_string(float_format=lambda x: f"{x:.3f}"))
+            print("\nchampions:")
+            print(ch.to_string(index=False, float_format=lambda x: f"{x:.3f}"))
+            return
+        actual = None
+        if args.history:
+            season = args.history
+            b, actual = br.from_history(con, season)
+            s = br.fitted_strengths(ratings.fit(con, season, as_of=bt.pre_tournament_date(con, season)))
+            if args.write:
+                br.write_csv(b, args.write)
+                print(f"wrote {args.write}")
+        else:
+            if not args.file:
+                sys.exit("error: give a bracket CSV file, or --history SEASON, or --backtest")
+            season = args.season
+            as_of = args.as_of or matchup.latest_as_of(con, season)
+            b = br.read_csv(args.file, con, season, as_of)
+            s = br.stored_strengths(con, season, as_of)
+        adv = br.advancement(b, s, args.sims, args.sd, seed=args.seed)
+        print(f"season {season}, ratings through {s.as_of}, {args.sims:,} simulations, "
+              f"Final Four: {b.regions[0]} v {b.regions[1]}, {b.regions[2]} v {b.regions[3]}\n")
+        _print_advancement(adv, args.top, actual)
+        r = br.picks(b, adv)
+        print("\npicks (most likely to advance):")
+        print(f"  Elite Eight: {', '.join(r[2])}")
+        print(f"  Final Four:  {', '.join(r[3])}")
+        print(f"  Final:       {' v '.join(r[4])}")
+        print(f"  Champion:    {r[5][0]}")
+    except (LookupError, ValueError, OSError) as e:
+        sys.exit(f"error: {e}")
+    finally:
+        con.close()
+
+
+def cmd_status(args) -> None:
+    con = db.connect()
+    print(f"database: {db.db_path()}")
+    print(f"API calls this month: {ingest.calls_this_month(con)} / {monthly_limit()}")
+    rows = con.execute("""
+        SELECT season, count(DISTINCT game_id) AS games, count(DISTINCT team_id) AS teams,
+               min(start_date)::DATE AS first, max(start_date)::DATE AS last
+        FROM team_games GROUP BY season ORDER BY season
+    """).fetchall()
+    if not rows:
+        print("no games stored yet")
+    for season, games, teams, first, last in rows:
+        print(f"  {season}: {games} games, {teams} teams, {first} -> {last}")
+    con.close()
+
+
+def main(argv: list[str] | None = None) -> None:
+    load_dotenv()
+    p = argparse.ArgumentParser(prog="ncaab", description=__doc__)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("init", help="create the database and tables").set_defaults(fn=cmd_init)
+
+    b = sub.add_parser("backfill", help="load whole seasons (2027 = 2026-27)")
+    b.add_argument("--first", type=int, default=current_season() - 5)
+    b.add_argument("--last", type=int, default=current_season())
+    b.add_argument("--dry-run", action="store_true", help="print the plan, call nothing")
+    b.add_argument("--force", action="store_true", help="ignore the monthly call limit")
+    b.set_defaults(fn=cmd_backfill)
+
+    u = sub.add_parser("update", help="re-pull the last few days (run daily)")
+    u.add_argument("--days", type=int, default=3)
+    u.add_argument("--force", action="store_true")
+    u.set_defaults(fn=cmd_update)
+
+    sub.add_parser("status", help="show what is stored").set_defaults(fn=cmd_status)
+
+    r = sub.add_parser("ratings", help="fit and store adjusted ratings")
+    r.add_argument("--season", type=int, default=current_season())
+    r.add_argument("--as-of", type=date.fromisoformat, default=None,
+                   help="use games on or before this date (YYYY-MM-DD); default: all")
+    r.add_argument("--ridge", type=float, default=100.0, help="ridge strength (shrinkage)")
+    r.add_argument("--half-life", type=float, default=None,
+                   help="recency half-life in days; default: all games weigh the same")
+    r.add_argument("--top", type=int, default=25)
+    r.add_argument("--confs", nargs="+", default=POWER_CONFS,
+                   help="conferences to show (all D1 teams are always rated)")
+    r.add_argument("--all", action="store_true", help="show every conference")
+    r.set_defaults(fn=cmd_ratings)
+
+    m = sub.add_parser("matchup", help="project a game between two teams")
+    m.add_argument("team_a")
+    m.add_argument("team_b")
+    m.add_argument("--home", choices=["a", "b"], default=None,
+                   help="home team (a = first team); default: neutral site, as in March")
+    m.add_argument("--season", type=int, default=current_season())
+    m.add_argument("--as-of", type=date.fromisoformat, default=None,
+                   help="use the ratings saved for this date; default: latest")
+    m.add_argument("--sd", type=float, default=11.4, help="margin SD for win probability")
+    m.set_defaults(fn=cmd_matchup)
+
+    t = sub.add_parser("backtest", help="score frozen ratings on past NCAA tournaments")
+    t.add_argument("--first", type=int, default=2022)
+    t.add_argument("--last", type=int, default=current_season() - 1)
+    t.add_argument("--ridge", type=float, default=100.0)
+    t.add_argument("--half-life", type=float, default=None)
+    t.add_argument("--sd", type=float, default=11.4)
+    t.add_argument("--upsets", type=int, default=8, help="how many upsets to list")
+    t.add_argument("--tune", action="store_true",
+                   help="grid-search ridge and half-life on regular-season games instead")
+    t.add_argument("--ridges", type=float, nargs="+", default=[25, 50, 100, 175, 250, 400])
+    t.add_argument("--half-lives", type=float, nargs="+", default=[0, 30, 60, 120],
+                   help="days; 0 = no recency weighting")
+    t.set_defaults(fn=cmd_backtest)
+
+    k = sub.add_parser("bracket", help="simulate an NCAA tournament bracket")
+    k.add_argument("file", nargs="?", help="bracket CSV: region,seed,team")
+    k.add_argument("--season", type=int, default=current_season())
+    k.add_argument("--as-of", type=date.fromisoformat, default=None,
+                   help="use stored ratings from this date (default: latest)")
+    k.add_argument("--history", type=int, metavar="SEASON",
+                   help="rebuild a past bracket from stored games and simulate it")
+    k.add_argument("--write", metavar="CSV", help="with --history: save the bracket as a CSV")
+    k.add_argument("--backtest", action="store_true", help="score the simulator on past tournaments")
+    k.add_argument("--first", type=int, default=2022)
+    k.add_argument("--last", type=int, default=current_season() - 1)
+    k.add_argument("--sims", type=int, default=20_000)
+    k.add_argument("--sd", type=float, default=11.4)
+    k.add_argument("--seed", type=int, default=0, help="random seed (same seed = same output)")
+    k.add_argument("--top", type=int, default=25)
+    k.set_defaults(fn=cmd_bracket)
+
+    c = sub.add_parser("compare", help="compare our ratings with the API's (1 call)")
+    c.add_argument("--season", type=int, default=current_season())
+    c.add_argument("--force", action="store_true")
+    c.set_defaults(fn=cmd_compare)
+
+    args = p.parse_args(argv)
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()

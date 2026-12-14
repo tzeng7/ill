@@ -1,0 +1,179 @@
+"""Backtests: how well do frozen ratings predict games played after the freeze?
+
+Two evaluations, kept apart on purpose:
+
+1. Tournament backtest (`tournament`): for each season, fit ratings on games
+   through the day before the first NCAA tournament game (Selection Sunday plus
+   the idle Monday), then predict every NCAA tournament game. This is the use
+   case in March, so it is the report card. It is NOT used to pick settings:
+   with ~67 games a season, tuning on it would fit noise.
+
+2. Regular-season holdout (`holdout`): fit ratings at several cutoff dates
+   and predict the games of the next 14 days. Thousands of games, so settings
+   (ridge strength, recency half-life) are chosen here, then checked on (1).
+
+Every prediction uses only games on or before the cutoff date. Earlier seasons
+can still inform the home-court prior (ratings.past_hca), which is allowed:
+those seasons are complete before the predicted games start.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from datetime import date, timedelta
+
+import duckdb
+import numpy as np
+import pandas as pd
+
+from . import ratings
+from .matchup import MARGIN_SD
+
+HOLDOUT_CUTOFFS = [(1, 15), (2, 1), (2, 15), (3, 1)]   # (month, day) in the spring
+HOLDOUT_DAYS = 14
+
+
+def first_ncaa_date(con: duckdb.DuckDBPyConnection, season: int) -> date | None:
+    v = con.execute("SELECT min(start_date::DATE) FROM team_games "
+                    "WHERE season = ? AND tournament = 'NCAA'", [season]).fetchall()[0][0]
+    return v
+
+
+def pre_tournament_date(con: duckdb.DuckDBPyConnection, season: int) -> date:
+    """Last day before the NCAA tournament starts. Ratings fit through this date."""
+    d = first_ncaa_date(con, season)
+    if d is None:
+        raise ValueError(f"no NCAA tournament games stored for season {season}")
+    return d - timedelta(days=1)
+
+
+def predict_games(f: ratings.Fit, games: pd.DataFrame, margin_sd: float = MARGIN_SD) -> pd.DataFrame:
+    """Predict `games` (one row per game, from d1_team_games) with fit `f`.
+
+    Same formulas as matchup.predict, vectorized. Rows whose teams are missing
+    from the fit are dropped.
+    """
+    r = f.ratings.set_index("team_id")
+    g = games[games["team_id"].isin(r.index) & games["opponent_id"].isin(r.index)]
+    a, b = r.loc[g["team_id"]], r.loc[g["opponent_id"]]
+    site = np.where(g["neutral_site"], 0, np.where(g["is_home"], 1, -1))
+    poss = a["adj_t"].to_numpy() + b["adj_t"].to_numpy() - f.avg_tempo
+    eff_a = a["adj_o"].to_numpy() + b["adj_d"].to_numpy() - f.avg_eff + f.hca * site
+    eff_b = b["adj_o"].to_numpy() + a["adj_d"].to_numpy() - f.avg_eff - f.hca * site
+    pred = (eff_a - eff_b) * poss / 100
+    out = pd.DataFrame({
+        "season": g["season"].to_numpy(),
+        "date": g["start_date"].dt.date.to_numpy(),
+        "team": a["team"].to_numpy(), "opponent": b["team"].to_numpy(),
+        "rank": a["rank"].to_numpy(), "opp_rank": b["rank"].to_numpy(),
+        "pred_margin": pred,
+        "margin": (g["pts"] - g["opp_pts"]).to_numpy(),
+        "pred_poss": poss, "poss": g["poss"].to_numpy(),
+    })
+    out["p_win"] = [0.5 * math.erfc(-m / margin_sd / math.sqrt(2)) for m in pred]
+    out["won"] = (out["margin"] > 0).astype(int)
+    return out
+
+
+@dataclass
+class Scores:
+    n: int
+    accuracy: float          # favorite won
+    brier: float             # mean (p - outcome)^2; coin flip = 0.25
+    log_loss: float          # mean -log p(outcome); coin flip = 0.693
+    rmse: float              # predicted vs actual margin, points
+    bias: float              # mean (actual - predicted) margin
+    slope: float             # actual ~ slope * predicted; 1.0 = well scaled
+    best_sd: float           # margin SD that minimizes log loss on these games
+
+
+def score(p: pd.DataFrame) -> Scores:
+    """Score predictions. Each game appears once, so the metrics are per game."""
+    prob = p["p_win"].clip(1e-6, 1 - 1e-6).to_numpy()
+    won = p["won"].to_numpy()
+    pred, act = p["pred_margin"].to_numpy(), p["margin"].to_numpy()
+    # The favorite is whoever has the positive predicted margin.
+    acc = float(np.mean((pred > 0) == (act > 0)))
+    res = act - pred
+    return Scores(
+        n=len(p), accuracy=acc,
+        brier=float(np.mean((prob - won) ** 2)),
+        log_loss=float(-np.mean(won * np.log(prob) + (1 - won) * np.log(1 - prob))),
+        rmse=float(np.sqrt(np.mean(res ** 2))), bias=float(res.mean()),
+        slope=float(np.polyfit(pred, act, 1)[0]) if len(p) > 2 else float("nan"),
+        best_sd=_best_sd(pred, won),
+    )
+
+
+def _best_sd(pred: np.ndarray, won: np.ndarray) -> float:
+    """Grid-search the SD in Phi(margin / SD) that minimizes log loss."""
+    best, best_ll = float("nan"), float("inf")
+    for sd in np.arange(6.0, 20.01, 0.1):
+        p = np.clip(0.5 * np.vectorize(math.erfc)(-pred / sd / math.sqrt(2)), 1e-6, 1 - 1e-6)
+        ll = -np.mean(won * np.log(p) + (1 - won) * np.log(1 - p))
+        if ll < best_ll:
+            best, best_ll = float(sd), ll
+    return round(best, 1)
+
+
+def calibration_table(p: pd.DataFrame, bins=(0.5, 0.6, 0.7, 0.8, 0.9, 1.0)) -> pd.DataFrame:
+    """Favorite's predicted win probability vs how often the favorite won."""
+    fav_p = np.maximum(p["p_win"], 1 - p["p_win"])
+    fav_won = np.where(p["p_win"] >= 0.5, p["won"], 1 - p["won"])
+    cut = pd.cut(fav_p, bins=list(bins), include_lowest=True)
+    t = (pd.DataFrame({"bin": cut, "pred": fav_p, "won": fav_won})
+         .groupby("bin", observed=True).agg(games=("won", "size"),
+                                            predicted=("pred", "mean"), actual=("won", "mean")))
+    return t.reset_index()
+
+
+def tournament(con: duckdb.DuckDBPyConnection, seasons: list[int], lam: float = ratings.EFF_LAMBDA,
+               half_life_days: float | None = None, margin_sd: float = MARGIN_SD) -> pd.DataFrame:
+    """Predict every NCAA tournament game from ratings frozen before the tournament."""
+    out = []
+    for s in seasons:
+        if first_ncaa_date(con, s) is None:
+            continue
+        cutoff = pre_tournament_date(con, s)
+        f = ratings.fit(con, s, as_of=cutoff, lam=lam, half_life_days=half_life_days)
+        g = con.execute("SELECT * FROM d1_team_games WHERE season = ? AND tournament = 'NCAA' "
+                        "AND team_id < opponent_id", [s]).df()
+        out.append(predict_games(f, g, margin_sd))
+    if not out:
+        raise ValueError("no NCAA tournament games stored for the requested seasons")
+    return pd.concat(out, ignore_index=True)
+
+
+def holdout(con: duckdb.DuckDBPyConnection, seasons: list[int], lam: float = ratings.EFF_LAMBDA,
+            half_life_days: float | None = None, margin_sd: float = MARGIN_SD,
+            cutoffs=HOLDOUT_CUTOFFS, days: int = HOLDOUT_DAYS) -> pd.DataFrame:
+    """Fit at each cutoff, predict non-NCAA-tournament games in the next `days` days."""
+    out = []
+    for s in seasons:
+        for m, d in cutoffs:
+            cutoff = date(s, m, d)
+            f = ratings.fit(con, s, as_of=cutoff, lam=lam, half_life_days=half_life_days)
+            g = con.execute("""
+                SELECT * FROM d1_team_games
+                WHERE season = ? AND team_id < opponent_id
+                  AND start_date::DATE > ? AND start_date::DATE <= ?
+                  AND coalesce(tournament, '') <> 'NCAA'
+            """, [s, cutoff, cutoff + timedelta(days=days)]).df()
+            if not g.empty:
+                out.append(predict_games(f, g, margin_sd))
+    return pd.concat(out, ignore_index=True)
+
+
+def tune(con: duckdb.DuckDBPyConnection, seasons: list[int], ridges, half_lives,
+         margin_sd: float = MARGIN_SD) -> pd.DataFrame:
+    """Score every (ridge, half-life) pair on the regular-season holdout.
+
+    Sorted by margin RMSE, which does not depend on margin_sd.
+    """
+    rows = []
+    for lam in ridges:
+        for hl in half_lives:
+            sc = score(holdout(con, seasons, lam=lam, half_life_days=hl, margin_sd=margin_sd))
+            rows.append({"ridge": lam, "half_life": hl, **sc.__dict__})
+    return pd.DataFrame(rows).sort_values("rmse").reset_index(drop=True)

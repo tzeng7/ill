@@ -1,0 +1,163 @@
+-- DuckDB schema. Every statement is idempotent so `ncaab init` can run any time.
+
+-- One row per team per season. Conference membership changes between seasons,
+-- so the key includes the season.
+CREATE TABLE IF NOT EXISTS teams (
+    season      INTEGER NOT NULL,   -- 2027 = the 2026-27 season
+    team_id     INTEGER NOT NULL,
+    school      VARCHAR NOT NULL,
+    abbreviation VARCHAR,
+    conference  VARCHAR,
+    PRIMARY KEY (season, team_id)
+);
+
+-- Untouched API payloads. Keep these so new metrics can be derived later
+-- without spending API calls again.
+CREATE TABLE IF NOT EXISTS raw_game_teams (
+    game_id     INTEGER NOT NULL,
+    team_id     INTEGER NOT NULL,
+    payload     JSON NOT NULL,
+    fetched_at  TIMESTAMP NOT NULL DEFAULT current_timestamp,
+    PRIMARY KEY (game_id, team_id)
+);
+
+-- One row per team per game, flattened from raw_game_teams.
+-- Each game appears twice: once from each team's point of view.
+CREATE TABLE IF NOT EXISTS team_games (
+    game_id         INTEGER NOT NULL,
+    team_id         INTEGER NOT NULL,
+    season          INTEGER NOT NULL,
+    season_type     VARCHAR,          -- regular / postseason / preseason
+    tournament      VARCHAR,          -- e.g. NCAA, NIT; NULL in the regular season
+    start_date      TIMESTAMP NOT NULL,
+    team            VARCHAR NOT NULL,
+    conference      VARCHAR,
+    opponent_id     INTEGER NOT NULL,
+    opponent        VARCHAR NOT NULL,
+    opponent_conference VARCHAR,
+    is_home         BOOLEAN NOT NULL,
+    neutral_site    BOOLEAN NOT NULL,
+    conference_game BOOLEAN NOT NULL,
+    game_minutes    DOUBLE,           -- 40 for regulation, 45 for one OT, ...
+
+    -- Team box score
+    pts   DOUBLE, fgm DOUBLE, fga DOUBLE, fg3m DOUBLE, fg3a DOUBLE,
+    ftm   DOUBLE, fta DOUBLE, oreb DOUBLE, dreb DOUBLE,
+    tov   DOUBLE, tov_team DOUBLE, ast DOUBLE, stl DOUBLE, blk DOUBLE, pf DOUBLE,
+    pts_paint DOUBLE, pts_fast_break DOUBLE,
+
+    -- Opponent box score (same game, other side)
+    opp_pts DOUBLE, opp_fgm DOUBLE, opp_fga DOUBLE, opp_fg3m DOUBLE, opp_fg3a DOUBLE,
+    opp_ftm DOUBLE, opp_fta DOUBLE, opp_oreb DOUBLE, opp_dreb DOUBLE,
+    opp_tov DOUBLE, opp_ast DOUBLE, opp_stl DOUBLE, opp_blk DOUBLE, opp_pf DOUBLE,
+
+    -- Possessions computed here (FGA - OREB + TOV + 0.475*FTA), averaged over
+    -- both teams so the two rows of one game agree.
+    poss            DOUBLE,
+    api_poss        DOUBLE,           -- the API's own estimate, kept for comparison
+
+    PRIMARY KEY (game_id, team_id)
+);
+
+-- One row per API call. Used to stay under the monthly free-tier limit.
+CREATE TABLE IF NOT EXISTS api_calls (
+    called_at   TIMESTAMP NOT NULL DEFAULT current_timestamp,
+    endpoint    VARCHAR NOT NULL,
+    params      VARCHAR,
+    n_rows      INTEGER
+);
+
+-- Games used for ratings: both teams are Division I.
+-- Non-D1 schools (NAIA, D2, ...) have no conference in the API, so a NULL
+-- conference on either side marks an exhibition-level game to drop.
+CREATE OR REPLACE VIEW d1_team_games AS
+SELECT * FROM team_games
+WHERE conference IS NOT NULL
+  AND opponent_conference IS NOT NULL
+  AND poss > 0
+  AND game_minutes > 0;
+
+-- Raw (not opponent-adjusted) season profile per team.
+-- Offense columns describe the team's own possessions; def_* columns describe
+-- what opponents did against it. Rates are pooled sums, not averages of games.
+CREATE OR REPLACE VIEW team_season_profile AS
+SELECT
+    season, team_id, any_value(team) AS team, any_value(conference) AS conference,
+    count(*) AS games,
+    sum((pts > opp_pts)::INT) AS wins,
+
+    -- Efficiency (points per 100 possessions) and tempo (possessions per 40 min)
+    100 * sum(pts) / sum(poss)            AS off_eff,
+    100 * sum(opp_pts) / sum(poss)        AS def_eff,
+    40 * sum(poss) / sum(game_minutes)    AS tempo,
+
+    -- Four Factors, offense
+    (sum(fgm) + 0.5 * sum(fg3m)) / sum(fga)     AS efg,
+    sum(tov) / sum(poss)                        AS tov_pct,
+    sum(oreb) / (sum(oreb) + sum(opp_dreb))     AS orb_pct,
+    sum(fta) / sum(fga)                         AS ft_rate,
+
+    -- Four Factors, defense (opponent's numbers)
+    (sum(opp_fgm) + 0.5 * sum(opp_fg3m)) / sum(opp_fga) AS def_efg,
+    sum(opp_tov) / sum(poss)                            AS def_tov_pct,
+    sum(opp_oreb) / (sum(opp_oreb) + sum(dreb))         AS def_orb_pct,
+    sum(opp_fta) / sum(opp_fga)                         AS def_ft_rate,
+
+    -- Style / shot profile, offense
+    sum(fg3a) / sum(fga)                        AS fg3a_rate,
+    sum(fg3m) / nullif(sum(fg3a), 0)            AS fg3_pct,
+    (sum(fgm) - sum(fg3m)) / nullif(sum(fga) - sum(fg3a), 0) AS fg2_pct,
+    sum(ftm) / nullif(sum(fta), 0)              AS ft_pct,
+    sum(ast) / nullif(sum(fgm), 0)              AS ast_rate,
+    sum(pts_paint) / nullif(sum(pts), 0)        AS paint_pts_share,
+
+    -- Style, defense
+    sum(opp_fg3a) / sum(opp_fga)                AS def_fg3a_rate,
+    sum(opp_fg3m) / nullif(sum(opp_fg3a), 0)    AS def_fg3_pct,
+    sum(stl) / sum(poss)                        AS stl_pct,
+    sum(blk) / nullif(sum(opp_fga) - sum(opp_fg3a), 0) AS blk_pct,
+    sum(pf) / sum(poss)                         AS foul_rate
+FROM d1_team_games
+GROUP BY season, team_id;
+
+-- Opponent-adjusted ratings written by `ncaab ratings`.
+CREATE TABLE IF NOT EXISTS ratings (
+    season      INTEGER NOT NULL,
+    as_of       DATE NOT NULL,        -- ratings use games before this date
+    team_id     INTEGER NOT NULL,
+    team        VARCHAR NOT NULL,
+    conference  VARCHAR,
+    games       INTEGER NOT NULL,
+    adj_o       DOUBLE NOT NULL,      -- pts/100 poss vs an average D1 defense
+    adj_d       DOUBLE NOT NULL,      -- pts/100 poss allowed vs an average D1 offense
+    adj_em      DOUBLE NOT NULL,      -- adj_o - adj_d
+    adj_t       DOUBLE NOT NULL,      -- poss/40 min vs an average D1 opponent
+    rank        INTEGER NOT NULL,
+    PRIMARY KEY (season, as_of, team_id)
+);
+
+-- League-wide constants of each ratings fit, needed for matchup predictions.
+CREATE TABLE IF NOT EXISTS rating_fits (
+    season      INTEGER NOT NULL,
+    as_of       DATE NOT NULL,
+    avg_eff     DOUBLE NOT NULL,      -- D1 average pts/100 poss
+    avg_tempo   DOUBLE NOT NULL,      -- D1 average poss/40 min
+    hca         DOUBLE NOT NULL,      -- home edge in pts/100 poss, per team
+    ridge_lambda DOUBLE NOT NULL,
+    half_life_days DOUBLE,
+    n_games     INTEGER NOT NULL,
+    PRIMARY KEY (season, as_of)
+);
+
+-- The API's own adjusted ratings, stored for comparison only.
+CREATE TABLE IF NOT EXISTS api_ratings (
+    season      INTEGER NOT NULL,
+    team_id     INTEGER NOT NULL,
+    team        VARCHAR NOT NULL,
+    conference  VARCHAR,
+    off_rating  DOUBLE,
+    def_rating  DOUBLE,
+    net_rating  DOUBLE,
+    fetched_at  TIMESTAMP NOT NULL DEFAULT current_timestamp,
+    PRIMARY KEY (season, team_id)
+);

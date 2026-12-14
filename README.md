@@ -1,0 +1,155 @@
+# ncaab
+
+KenPom-style ratings and matchup analysis for NCAA men's basketball.
+Data comes from the [CollegeBasketballData API](https://collegebasketballdata.com) and is stored in a local DuckDB file.
+
+## First run
+
+1. Get a free API key at https://collegebasketballdata.com.
+2. `cp .env.example .env`, then paste the key after `CBBD_API_KEY=`.
+3. `uv run ncaab backfill --dry-run` shows the plan (about 150 API calls for 6 seasons).
+4. `uv run ncaab backfill` loads 2021-22 through the current season.
+5. `uv run ncaab status` shows games per season.
+
+## Daily update
+
+`uv run ncaab update` re-pulls the last 3 days. Each run costs one API call.
+Games that are still unfinished are skipped. The next run picks them up.
+
+To run the update every morning at 7:00, add this line with `crontab -e`:
+
+```
+0 7 * * * cd /Users/ktzeng/Projects/ncaab && /Users/ktzeng/.local/bin/uv run ncaab update >> data/update.log 2>&1
+```
+
+## Ratings
+
+`uv run ncaab ratings` fits opponent-adjusted ratings for the current season and prints the power-conference top 25. Every D1 team is rated; `--confs` and `--all` only change what is printed.
+
+| Option | Effect |
+|---|---|
+| `--season 2026` | Rate another season |
+| `--as-of 2027-02-01` | Use only games on or before that date |
+| `--ridge 100` | Shrinkage strength (higher pulls teams toward average). 100 was chosen by backtest |
+| `--half-life 30` | Weight recent games more (days until a game counts half) |
+| `--all` | Print all conferences |
+
+`uv run ncaab compare` fetches the API's own adjusted ratings (1 call) and prints the correlation with ours.
+
+Daily routine: `uv run ncaab update`, then `uv run ncaab ratings`.
+
+## Matchups
+
+```
+uv run ncaab matchup Illinois Houston            # neutral site (March)
+uv run ncaab matchup Duke "North Carolina" --home b
+```
+
+The report shows the projected score, margin, win probability, both teams' ratings, a Four Factors comparison (each team's offense against the other's defense, as D1 percentiles), and style flags: edges, strength-vs-strength battles, three-point reliance against three-point defense, and pace clashes.
+
+- **Formula:** possessions = `adj_t_A + adj_t_B − avg_tempo`; A pts/100 = `adj_o_A + adj_d_B − avg_eff (± hca)`.
+- **Win probability:** `Φ(margin / 11.4)`. The 11.4 minimizes log loss on 12,959 regular-season games predicted from earlier ratings (see Backtest). Override it with `--sd`.
+- **Team names:** matching ignores case and punctuation (`st johns` finds St. John's), and typos get suggestions.
+- **Limitation:** the Four Factors in the report are raw season numbers, not adjusted for opponent strength.
+
+Columns: `adj_o` / `adj_d` = points scored / allowed per 100 possessions against an average D1 team (lower `adj_d` is better); `adj_em` = `adj_o − adj_d`; `adj_t` = possessions per 40 minutes against an average D1 team.
+
+Raw Four Factors and style stats per team-season are in the `team_season_profile` view.
+
+## Bracket simulator
+
+```
+uv run ncaab bracket brackets/2027.csv                     # this season's bracket
+uv run ncaab bracket --history 2026                        # replay a past tournament
+uv run ncaab bracket --history 2026 --write brackets/2026.csv   # save it as a template
+uv run ncaab bracket --backtest                            # score the simulator, 2022-2026
+```
+
+The simulator plays the whole tournament 20,000 times (`--sims`). Each game is a weighted coin flip with the neutral-site matchup win probability. The output is each team's chance of reaching each round, plus a filled bracket: each game goes to the team more likely to advance.
+
+**On Selection Sunday:**
+
+1. Run `uv run ncaab update`, then `uv run ncaab ratings`.
+2. Copy `brackets/2026.csv` to `brackets/2027.csv`.
+3. Replace the teams with the new bracket: one `region,seed,team` row per team.
+4. Run `uv run ncaab bracket brackets/2027.csv`.
+
+Bracket file rules:
+
+- Exactly 4 regions. The order in which regions first appear sets the Final Four: region 1 plays region 2, and region 3 plays region 4.
+- Each region needs seeds 1–16. Two teams on one seed line make a First Four game.
+- Row order inside a region does not matter. Team names use the same forgiving lookup as `matchup`.
+
+**Simulator backtest, 2022–2026** (ratings frozen before the First Four):
+
+| Round reached | Brier skill vs. "every team equal" |
+|---|---|
+| Round of 32 | 34% |
+| Sweet 16 | 40% |
+| Elite 8 | 23% |
+| Final Four | 19% |
+| Title game | 11% |
+| Champion | 9% |
+
+Every champion was in the model's top 8 title chances, and 4 of 5 were in its top 4. The model's favorite (20–25% each year) never won. Title odds are low for everyone, so 5 seasons cannot say much about the later rounds.
+
+## Backtest
+
+```
+uv run ncaab backtest           # every NCAA tournament game, 2022-2026
+uv run ncaab backtest --tune    # grid-search --ridge and --half-life
+```
+
+`backtest` fits ratings on games through the day before the First Four, then predicts every NCAA tournament game. It prints accuracy, Brier score, log loss, margin error, a calibration table, and the biggest upsets.
+
+`--tune` scores each ridge and half-life setting on regular-season games instead: fit at Jan 15, Feb 1, Feb 15, and Mar 1, predict the next 14 days. Settings are chosen there, not on the tournament, because 67 tournament games a season are too few to tune on without fitting noise.
+
+Results, 2022–2026, 335 tournament games, current defaults:
+
+| Metric | Value | Coin flip |
+|---|---|---|
+| Favorite won | 71.3% | 50% |
+| Brier score | 0.186 | 0.250 |
+| Log loss | 0.547 | 0.693 |
+| Margin RMSE | 11.9 pts | |
+
+- Predicted win chances match outcomes within 2 percentage points in every calibration bin.
+- Ridge 100 beat the first guess of 250 on the regular-season holdout (2.6 standard errors) and on the tournament (3.1 standard errors).
+- Recency weighting (`--half-life`) helped slightly on the holdout but hurt on the tournament, so it stays off.
+
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `src/ncaab/schema.sql` | Tables `teams`, `team_games`, `raw_game_teams`, `api_calls`, `ratings`, `rating_fits`, `api_ratings`; views `d1_team_games`, `team_season_profile` |
+| `src/ncaab/ratings.py` | Ridge-regression adjusted efficiency and tempo |
+| `src/ncaab/matchup.py` | Game projection, win probability, style flags |
+| `src/ncaab/backtest.py` | Tournament backtest, regular-season holdout, tuning |
+| `src/ncaab/bracket.py` | Bracket files, past-bracket rebuild, Monte Carlo simulation |
+| `brackets/` | Bracket CSV files (`2026.csv` is a real example) |
+| `src/ncaab/flatten.py` | API payload to flat row; possession formula |
+| `src/ncaab/ingest.py` | Date-window fetching, upserts, call logging |
+| `src/ncaab/client.py` | Wrapper over the `cbbd` client with retries |
+| `src/ncaab/cli.py` | `init`, `backfill`, `update`, `status`, `ratings`, `compare`, `matchup`, `backtest`, `bracket` |
+| `data/ncaab.duckdb` | The database (not committed) |
+
+## Data notes
+
+- **Season labels:** season `2027` means 2026-27.
+- **Rows per game:** `team_games` has two rows per game, one from each team's side. Each row also carries the opponent's box score as `opp_*` columns.
+- **Possessions:** `poss` = `FGA − OREB + TOV + 0.475 × FTA`, averaged over both teams. `api_poss` keeps the API's own estimate for comparison.
+- **Raw data:** `raw_game_teams` keeps the untouched JSON. New metrics can be derived later without spending API calls.
+- **Call budget:** the free tier is listed at 1,000 calls/month. Every call is logged, and the CLI refuses a run that would go over the limit. Change the limit with `NCAAB_MONTHLY_LIMIT`.
+- **D1 filter:** games against non-D1 schools (no conference in the API) are excluded from ratings. This matches the official team list exactly for 2022–2027.
+- **Home court:** fitted from the data, but pulled toward the average of past seasons (~5 pts/100 in margin). Early-season data alone overstates it.
+- **Rows-per-response guard:** if one window returns 3,000 or more rows, the window is split and fetched again. This guards against an undocumented cap on rows per response.
+
+## Tests
+
+`uv run pytest`. The tests use payloads validated against the real `cbbd` models and a fake API, so they need no key.
+
+## Next steps
+
+1. Preseason priors from last season's ratings, for steadier early-season numbers.
+2. Opponent-adjusted Four Factors and style profiles.
+3. A Streamlit page for picking matchups during the tournament.
