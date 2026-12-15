@@ -1,0 +1,52 @@
+"""Tunable model settings, one set per league, in settings.json.
+
+The values are data, not code, so the weekly tuning job (`ncaab tune`) can
+propose a change as a one-file pull request. Each value is chosen by backtest:
+
+- ridge: pull of each team toward its preseason starting point (ratings.EFF_LAMBDA)
+- half_life_days: recency weighting of games; 0 = every game counts the same
+- prior_regress: share of last season's rating each team starts from
+- margin_sd: win probability = Phi(predicted margin / margin_sd)
+
+`ratings` reads the men's values at import. `activate("women")` switches the
+running process to the women's values; each command works on one league.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass
+from importlib.resources import files
+from pathlib import Path
+
+LEAGUES = ("men", "women")
+PATH = Path(str(files("ncaab").joinpath("settings.json")))
+
+
+@dataclass(frozen=True)
+class Settings:
+    ridge: float
+    half_life_days: float
+    prior_regress: float
+    margin_sd: float
+
+
+def load(league: str, path: Path = PATH) -> Settings:
+    return Settings(**json.loads(path.read_text())[league])
+
+
+def save(league: str, s: Settings, path: Path = PATH) -> None:
+    data = json.loads(path.read_text())
+    data[league] = asdict(s)
+    path.write_text(json.dumps(data, indent=2) + "\n")
+
+
+def activate(league: str) -> Settings:
+    """Use `league`'s settings as the defaults for every fit in this process."""
+    from . import matchup, ratings
+    s = load(league)
+    ratings.EFF_LAMBDA = s.ridge
+    ratings.HALF_LIFE_DAYS = s.half_life_days
+    ratings.PRIOR_REGRESS = s.prior_regress
+    matchup.MARGIN_SD = s.margin_sd
+    return s

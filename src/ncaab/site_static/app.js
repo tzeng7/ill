@@ -73,7 +73,7 @@ function statusEl(st) {
 // ---------- men / women ----------
 // The women's site is a second copy of these files under w/, with its own data.
 const WOMEN = () => DATA.league === "women";
-const SHARED_PAGES = ["", "games", "matchup", "bracket"];   // team ids differ between the two sites
+const SHARED_PAGES = ["", "games", "matchup", "bracket", "polls", "model"];   // team ids differ between the two sites
 function setupLeague() {
   const w = WOMEN();
   document.querySelector(".brand").textContent = w ? "NCAAW ratings" : "NCAAB ratings";
@@ -114,6 +114,8 @@ async function route() {
   if (page === "team" && arg) return renderTeam(+arg);
   if (page === "matchup") { const [, , x, y, v] = location.hash.split("/"); return renderMatchup(+x || null, +y || null, v || null); }
   if (page === "bracket") return renderBracket();
+  if (page === "polls") return renderPolls();
+  if (page === "model") return renderModel();
   if (page === "games") return renderGames();
   if (page === "availability") return renderAvailability();
   return renderRatings();
@@ -659,6 +661,106 @@ async function renderBracket() {
         h("td", { class: "l" }, t.region),
         shown.map((k) => cell(t, B.rounds.indexOf(k))),
         past ? h("td", { class: "l" }, t.reached < 0 ? "Lost in First Four" : RESULT[t.reached]) : ""))))),
+  );
+}
+
+// ---------- AP poll projection ----------
+async function fetchOptional(name) {
+  const r = await fetch(name, { cache: "no-cache" });
+  return r.ok ? r.json() : null;
+}
+let POLLS;
+async function renderPolls() {
+  if (POLLS === undefined) POLLS = await fetchOptional("polls.json");
+  const P = POLLS;
+  if (!P) {
+    app.replaceChildren(h("h1", null, "AP poll"), h("p", { class: "muted" }, "No projection yet. It appears once this season's first AP poll is out."));
+    return;
+  }
+  const due = P.poll_date ? new Date(new Date(P.poll_date + "T12:00:00Z").getTime() + 7 * 864e5)
+    .toLocaleDateString([], { month: "short", day: "numeric" }) : "next week";
+  const p = (x) => x >= 0.995 ? ">99%" : x < 0.005 ? "–" : x < 0.01 ? "<1%" : pct(x);
+  const range = (t) => t.lo === t.hi ? `${t.lo}` : `${t.lo}–${t.hi > 40 ? "40+" : t.hi}`;
+  const rows = P.teams.filter((t) => t.p25 >= 0.01 || t.ap);
+  app.replaceChildren(
+    h("h1", null, `AP poll: projection for ${due}`),
+    h("p", { class: "sub" }, `Where each team should land in the next AP Top 25, starting from the week ${P.week} poll. ` +
+      "Each game before the poll is simulated from this site's win probabilities; games already played count as played. " +
+      "How voters react to wins, losses, upsets, and margins is learned from past seasons' polls. " +
+      "The range covers 80% of simulations."),
+    h("section", { class: "scroll" }, h("table", { class: "polls" },
+      h("thead", null, h("tr", null,
+        ["Projected", "Team", "AP now", "Our rank", "Range", "Top 25", "Top 10", "No. 1"].map((c, i) =>
+          h("th", { class: i === 1 ? "l" : "", scope: "col" }, c)))),
+      h("tbody", null, rows.map((t) => h("tr", null,
+        h("td", null, t.p25 >= 0.5 ? Math.round(t.med) : "–"),
+        h("td", { class: "l" }, teamLink(t.id, t.team)),
+        h("td", null, t.ap || "–"), h("td", null, t.ours || "–"),
+        h("td", null, range(t)), h("td", null, p(t.p25)), h("td", null, p(t.p10)), h("td", null, p(t.p1))))))),
+    P.scored && P.scored.length ? h("section", { class: "scroll" }, h("h2", null, "How earlier projections did"),
+      h("p", { class: "sub" }, "Each projection, scored when its poll came out."),
+      h("table", null, h("thead", null, h("tr", null,
+        ["Poll week", "Top 25 picked right", "Average rank miss", "Inside the range"].map((c) => h("th", { scope: "col" }, c)))),
+        h("tbody", null, P.scored.slice().reverse().map((x) => h("tr", null,
+          h("td", null, x.week), h("td", null, `${x.top25_hits} of 25`), h("td", null, x.rank_mae.toFixed(1)),
+          h("td", null, pct(x.covered80))))))) : "",
+  );
+}
+
+// ---------- model report ----------
+let MODEL;
+async function renderModel() {
+  if (MODEL === undefined) MODEL = await fetchOptional("model.json");
+  if (!MODEL) {
+    app.replaceChildren(h("h1", null, "Model report"), h("p", { class: "muted" }, "No report yet."));
+    return;
+  }
+  const R = MODEL.report, A = R.accuracy || {}, O = R.outside || {};
+  const tile = (v, k) => h("div", { class: "tile" }, h("div", { class: "v" }, v), h("div", { class: "k" }, k));
+  const all = A.all, recent = A.recent, net = O.net, ap = O.ap;
+  const accRow = (label, x) => h("tr", null, h("td", { class: "l" }, label), h("td", null, x.games),
+    h("td", null, pct(x.favorite_won)), h("td", null, x.rmse.toFixed(2)), h("td", null, x.log_loss.toFixed(3)));
+  const err = (part) => part && part.error ? h("p", { class: "muted" }, `Not available this run (${part.error}).`) : "";
+  app.replaceChildren(
+    h("h1", null, "Model report"),
+    h("p", { class: "sub" }, `How well the ratings are doing this season, checked with every update (${new Date(R.run_at)
+      .toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}). ` +
+      "Every game is predicted from ratings fit only on the days before it."),
+    all ? h("div", { class: "stat-tiles" }, tile(pct(all.favorite_won), "Favorites won"),
+      tile(all.rmse.toFixed(1), "Average margin miss (RMSE)"),
+      net ? tile(net.spearman.toFixed(2), "Rank agreement with NET") : "",
+      tile(`${R.checks.filter((c) => c.ok).length}/${R.checks.length}`, "Data checks passed")) : "",
+    h("section", { class: "scroll" }, h("h2", null, "Accuracy so far"), err(A),
+      all ? h("table", null, h("thead", null, h("tr", null, ["Games", "Count", "Favorite won", "Margin RMSE", "Log loss"]
+        .map((c, i) => h("th", { class: i ? "" : "l", scope: "col" }, c)))),
+        h("tbody", null, accRow(`${A.from} to ${A.to}`, all), recent ? accRow("Last 14 days", recent) : "")) : ""),
+    A.calibration ? h("section", { class: "scroll" }, h("h2", null, "Win probabilities"),
+      h("p", { class: "sub" }, "When the model gave the favorite a chance in each band, how often the favorite won."),
+      h("table", null, h("thead", null, h("tr", null, ["Favorite's chance", "Games", "Predicted", "Won"]
+        .map((c) => h("th", { scope: "col" }, c)))),
+        h("tbody", null, A.calibration.map((c) => h("tr", null, h("td", null, c.bin),
+          h("td", null, c.games), h("td", null, pct(c.predicted)), h("td", null, pct(c.actual))))))) : "",
+    h("section", { class: "scroll" }, h("h2", null, "Compared with other rankings"), err(O),
+      net ? h("p", null, `NCAA NET: rank correlation ${net.spearman.toFixed(3)} across ${net.matched} teams, ` +
+        `${net.top25_overlap} of NET's top 25 are in ours. ` +
+        (net.game_count_mismatches ? `${net.game_count_mismatches} teams have a different number of D1 games in NET than here.`
+          : "Every team's D1 game count matches NET's.")) : "",
+      ap ? h("p", null, `AP poll (week ${ap.week}): ${ap.top25_overlap} of the AP Top 25 are in our top 25; ` +
+        `rank correlation among them ${ap.spearman.toFixed(2)}.`) : "",
+      net && net.biggest_gaps.length ? h("table", null, h("thead", null, h("tr", null,
+        ["Biggest differences", "NET", "Ours"].map((c, i) => h("th", { class: i ? "" : "l", scope: "col" }, c)))),
+        h("tbody", null, net.biggest_gaps.map((g) => h("tr", null, h("td", { class: "l" }, g.team),
+          h("td", null, g.net), h("td", null, g.ours))))) : ""),
+    h("section", { class: "scroll" }, h("h2", null, "Data checks"),
+      h("table", null, h("tbody", null, R.checks.map((c) => h("tr", null,
+        h("td", { class: "l" }, c.check), h("td", null, c.value == null ? "–" : String(c.value)),
+        h("td", null, c.ok ? "OK" : "Check")))))),
+    MODEL.history.length > 1 ? h("section", { class: "scroll" }, h("h2", null, "Trend"),
+      h("table", null, h("thead", null, h("tr", null, ["Date", "Margin RMSE", "Last 14 days", "NET agreement", "Checks failing"]
+        .map((c) => h("th", { scope: "col" }, c)))),
+        h("tbody", null, MODEL.history.slice(-14).reverse().map((x) => h("tr", null, h("td", null, x.date),
+          h("td", null, x.rmse == null ? "–" : x.rmse.toFixed(2)), h("td", null, x.recent_rmse == null ? "–" : x.recent_rmse.toFixed(2)),
+          h("td", null, x.net_spearman == null ? "–" : x.net_spearman.toFixed(3)), h("td", null, x.checks_failed)))))) : "",
   );
 }
 

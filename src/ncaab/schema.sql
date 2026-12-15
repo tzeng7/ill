@@ -271,3 +271,39 @@ CREATE TABLE IF NOT EXISTS pbp_team_games (
     first_action_n DOUBLE, first_action_sec DOUBLE,
     PRIMARY KEY (espn_game_id, espn_team_id)
 );
+
+-- AP Top 25, every weekly poll, from ESPN's public API (no CBBD calls). Ranked
+-- teams have rank 1-25; teams receiving votes have rank 0.
+CREATE TABLE IF NOT EXISTS polls (
+    season       INTEGER NOT NULL,
+    season_type  INTEGER NOT NULL,          -- ESPN: 1 preseason, 2 regular, 3 postseason (final poll)
+    week         INTEGER NOT NULL,
+    poll_date    TIMESTAMP NOT NULL,        -- UTC, the release date
+    espn_id      VARCHAR NOT NULL,
+    team_id      INTEGER,                   -- ours; NULL when the name did not match
+    rank         INTEGER NOT NULL,
+    points       DOUBLE NOT NULL,
+    first_place  INTEGER NOT NULL,
+    PRIMARY KEY (season, season_type, week, espn_id)
+);
+
+-- One row per `ncaab report` run: model accuracy and data checks, kept so the
+-- trend shows when something degrades.
+CREATE TABLE IF NOT EXISTS model_reports (
+    run_at   TIMESTAMP NOT NULL,            -- UTC
+    league   VARCHAR NOT NULL,
+    season   INTEGER NOT NULL,
+    report   JSON NOT NULL
+);
+
+-- Each AP poll projection the site showed (the last one made before the poll),
+-- so it can be scored when the poll comes out.
+CREATE TABLE IF NOT EXISTS poll_projections (
+    season          INTEGER NOT NULL,
+    for_week_after  INTEGER NOT NULL,       -- projection of the poll after this week's poll
+    made_at         TIMESTAMP NOT NULL,     -- UTC
+    team_id         INTEGER NOT NULL,
+    ap_rank         INTEGER NOT NULL,       -- rank in the poll it started from (0 = unranked)
+    p_top25 DOUBLE, p_top10 DOUBLE, p_1 DOUBLE,
+    rank_med DOUBLE, rank_lo DOUBLE, rank_hi DOUBLE
+);

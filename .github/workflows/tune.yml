@@ -1,0 +1,100 @@
+# Weekly self-tuning: search the rating settings on past seasons, for men and women.
+#
+# `ncaab tune` keeps a change only when it clearly beats the current settings on the
+# regular-season holdout AND does not do worse on past NCAA tournaments (see
+# src/ncaab/tune.py for the exact bars). It can only change src/ncaab/settings.json.
+#
+# When a change passes, this job pushes a branch `tune/<date>` with the new
+# settings.json and a ledger entry, and opens an issue with the evidence and a link
+# to open the pull request. A person reviews and merges it; nothing is merged here.
+# (GitHub Actions in this repository may not open pull requests itself.)
+#
+# Every run, change or not, writes its results to the job summary.
+name: Weekly tuning
+
+on:
+  schedule:
+    - cron: "41 9 * * 2"     # Tuesdays 4:41 AM ET (5:41 AM daylight time), after Monday's AP poll
+  workflow_dispatch:
+
+permissions:
+  contents: write            # push the proposal branch
+  issues: write              # open the proposal issue
+  actions: read
+
+concurrency:
+  group: weekly-tuning
+  cancel-in-progress: false
+
+jobs:
+  tune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install
+        run: uv sync --frozen
+
+      # Read-only copies of the daily job's databases (this job never saves them).
+      - name: Restore men's database
+        uses: actions/cache/restore@v4
+        with:
+          path: data/ncaab.duckdb
+          key: ncaab-db-tune-${{ github.run_id }}
+          restore-keys: ncaab-db-
+
+      - name: Restore women's database
+        uses: actions/cache/restore@v4
+        with:
+          path: data/ncaaw.duckdb
+          key: ncaaw-db-tune-${{ github.run_id }}
+          restore-keys: ncaaw-db-
+
+      - name: Women's past seasons (if the cache lacks them)
+        run: uv run ncaab daily --women --history 2021
+
+      - name: Tune (men, women)
+        id: tune
+        run: |
+          before=$(git hash-object src/ncaab/settings.json)
+          for league in men women; do
+            flag=""; [ "$league" = women ] && flag="--women"
+            uv run ncaab tune $flag --apply --ledger docs/tuning_ledger.md | tee -a "$GITHUB_STEP_SUMMARY" \
+              || echo "::warning::$league tuning failed"
+          done
+          if [ "$(git hash-object src/ncaab/settings.json)" != "$before" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Poll projection backtest (for the record)
+        continue-on-error: true
+        run: |
+          for flag in "" "--women"; do
+            uv run ncaab polls $flag --no-fetch --backtest --sims 500 | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Propose the change
+        if: steps.tune.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          branch="tune/$(date -u +%Y-%m-%d)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add src/ncaab/settings.json docs/tuning_ledger.md
+          git commit -m "Tune rating settings ($(date -u +%Y-%m-%d))" -m "Proposed by the weekly tuning job. See docs/tuning_ledger.md."
+          git push origin "$branch"
+          {
+            echo "The weekly tuning job found settings that pass every bar in \`src/ncaab/tune.py\`."
+            echo
+            echo "Open the pull request: https://github.com/${{ github.repository }}/compare/main...$branch?expand=1"
+            echo
+            git diff main -- src/ncaab/settings.json | sed 's/^/    /'
+            echo
+            tail -n 40 docs/tuning_ledger.md
+          } > body.md
+          gh issue create --title "Tuning proposal $(date -u +%Y-%m-%d)" --body-file body.md

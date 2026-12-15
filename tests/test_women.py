@@ -90,3 +90,20 @@ def test_schedule_keeps_upcoming_games_in_utc(tmp_path):
     assert str(g["start_date"]) == "2027-01-06 02:00:00"          # 6 PM Pacific = 2 AM UTC next day
     assert g["neutral_site"] and g["status"] == "STATUS_SCHEDULED" and g["home_team_id"] == 10
     assert women.load_schedule(con, 2027, sc) == 2                 # reload replaces
+
+
+def test_load_history_skips_stored_seasons(tmp_path, monkeypatch):
+    con = db.connect(tmp_path / "h.duckdb")
+    got = []
+    monkeypatch.setattr(women, "download", lambda s, d: {"team_box": s, "schedule": s})
+    def load(c, season, tb, sc):
+        got.append(season)
+        from .test_ratings import synthetic_rows
+        c.register("one", synthetic_rows(season=season).iloc[:1].assign(game_id=season))
+        c.execute("INSERT INTO team_games BY NAME SELECT * FROM one")
+        c.unregister("one")
+        return 2
+    monkeypatch.setattr(women, "load_season", load)
+    assert women.load_history(con, 2022, 2024, tmp_path) == {2022: 2, 2023: 2, 2024: 2}
+    assert women.load_history(con, 2022, 2025, tmp_path) == {2025: 2}          # only the new one
+    assert got == [2022, 2023, 2024, 2025]

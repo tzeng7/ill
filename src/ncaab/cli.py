@@ -14,6 +14,9 @@ from ncaab import db, ingest
 from ncaab.site import POWER_CONFS
 
 
+POLL_HISTORY_FROM = 2022     # past AP polls train the poll projection
+
+
 def current_season(today: date | None = None) -> int:
     """Season label for a date. Games from Aug-Dec belong to the next year's season."""
     today = today or date.today()
@@ -141,7 +144,9 @@ def cmd_absence(args) -> None:
 
 
 def cmd_site(args) -> None:
-    from ncaab import site, women
+    from ncaab import settings, site, women
+    if args.women:
+        settings.activate("women")
     con = db.connect(women.DB_PATH if args.women else None)
     season = args.season
     if con.execute("SELECT count(*) FROM rating_fits WHERE season = ?", [season]).fetchall()[0][0] == 0:
@@ -180,11 +185,16 @@ def cmd_site(args) -> None:
 def cmd_women_daily(args) -> None:
     """Women's games, schedule and ratings from the sportsdataverse files. No API calls."""
     import tempfile
-    from ncaab import women
+    from ncaab import settings, women
+    settings.activate("women")
     con = db.connect(women.DB_PATH)
     try:
         with tempfile.TemporaryDirectory() as tmp:
+            if args.history:
+                for season, rows in women.load_history(con, args.history, args.season - 2, Path(tmp)).items():
+                    print(f"women: history season {season}: {rows} rows")
             r = women.daily(con, args.season, Path(tmp))
+        _polls_soft(con, "women", args.season)
     finally:
         con.close()
     if "prev_rows" in r:
@@ -221,6 +231,23 @@ def cmd_daily(args) -> None:
     if con.execute("SELECT count(*) FROM teams WHERE season = ?", [season]).fetchall()[0][0] == 0:
         _check_budget(con, 1, args.force)
         ingest.ingest_teams(source(), con, season)
+
+    # 1a. Older seasons, once (--history): the weekly tuning job and the AP poll model
+    #     learn from them, and their final fits feed the home-court prior. About 25 calls each.
+    #     Optional: over the call budget or failing, it waits for a later run.
+    for s in range(args.history or season, prev):
+        try:
+            if con.execute("SELECT count(*) FROM team_games WHERE season = ?", [s]).fetchall()[0][0] == 0:
+                p0, p1 = ingest.season_window(s)
+                _check_budget(con, len(list(ingest.windows(p0, p1))) + 1, args.force)
+                ingest.ingest_teams(source(), con, s)
+                r = ingest.ingest_range(source(), con, p0, p1)
+                print(f"history season {s}: {r.rows_stored} rows, {r.calls} calls")
+            if con.execute("SELECT count(*) FROM rating_fits WHERE season = ?", [s]).fetchall()[0][0] == 0:
+                ratings.save(con, ratings.fit(con, s))
+        except (SystemExit, Exception) as e:
+            print(f"warning: history season {s} not loaded ({e}); later runs retry", file=sys.stderr)
+            break
 
     # 2. Games since the last stored one (2-day overlap catches late corrections).
     end = min(today + timedelta(days=1), s_end)
@@ -299,7 +326,16 @@ def cmd_daily(args) -> None:
     ratings.save(con, f)
     print(f"ratings through {f.as_of}: {f.n_games} games")
     _ensure_schedule(con, season, args.force)
+    _polls_soft(con, "men", season)
     con.close()
+
+
+def _polls_soft(con, league: str, season: int) -> None:
+    """AP polls for the poll projection. Optional: a failure leaves the stored polls."""
+    try:
+        refresh_polls(con, league, season)
+    except Exception as e:
+        print(f"warning: {league} AP polls not updated ({type(e).__name__}: {e})", file=sys.stderr)
 
 
 def cmd_ratings(args) -> None:
@@ -439,8 +475,10 @@ def cmd_profile(args) -> None:
 
 
 def cmd_backtest(args) -> None:
-    from ncaab import backtest as bt, ratings, women
+    from ncaab import backtest as bt, ratings, settings, women
     import pandas as pd
+    if args.women:
+        settings.activate("women")
     con = db.connect(women.DB_PATH if args.women else None)
     league = "women" if args.women else "men"
     sd = args.sd if args.sd is not None else (women.MARGIN_SD if args.women else bt.MARGIN_SD)
@@ -476,7 +514,7 @@ def cmd_backtest(args) -> None:
         print(f"regular-season holdout, {len(seasons)} seasons: fit at "
               f"{', '.join(f'{m}/{d}' for m, d in bt.EARLY_CUTOFFS + bt.HOLDOUT_CUTOFFS)}, "
               f"predict the next {bt.HOLDOUT_DAYS} days (sorted by margin RMSE)")
-        t = bt.tune(con, seasons, args.ridges, [None if h == 0 else h for h in args.half_lives],
+        t = bt.tune(con, seasons, args.ridges, args.half_lives,
                     args.priors, margin_sd=sd)
         print(t.to_string(index=False, float_format=f2))
         con.close()
@@ -488,7 +526,8 @@ def cmd_backtest(args) -> None:
         con.close()
         raise SystemExit(str(e))
     print(f"{league}, NCAA tournament, ratings frozen the day before the First Four "
-          f"(ridge {lam or 'auto'}, prior {prior:g}, half-life {args.half_life or 'off'}, sd {sd:g})")
+          f"(ridge {lam or ratings.EFF_LAMBDA:g}, prior {prior:g}, "
+          f"half-life {(ratings.HALF_LIFE_DAYS if args.half_life is None else args.half_life) or 'off'}, sd {sd:g})")
     rows = [{"season": s, **bt.score(g).__dict__} for s, g in p.groupby("season")]
     rows.append({"season": "all", **bt.score(p).__dict__})
     print(pd.DataFrame(rows).to_string(index=False, float_format=f2))
@@ -630,6 +669,99 @@ def cmd_status(args) -> None:
     con.close()
 
 
+def _league_db(args):
+    """Open the league's database with its settings active. Returns (con, league, settings)."""
+    from ncaab import settings, women
+    league = "women" if getattr(args, "women", False) else "men"
+    st = settings.activate(league)
+    return db.connect(women.DB_PATH if league == "women" else None), league, st
+
+
+def refresh_polls(con, league: str, season: int, first: int = POLL_HISTORY_FROM) -> None:
+    """This season's AP polls, plus any past season (from `first`) not stored yet. ESPN, no CBBD calls."""
+    from ncaab import polls
+    names = None
+    for s in range(first, season + 1):
+        have = con.execute("SELECT count(*) FROM polls WHERE season = ?", [s]).fetchone()[0]
+        if have and s < season:
+            continue
+        if names is None and league == "men":
+            names = polls.espn_names(league)
+        n, miss = polls.refresh(con, league, s, names)
+        if n:
+            print(f"{league} AP polls {s}: {n} weeks" + (f"; no team match for ESPN ids {miss}" if miss else ""))
+
+
+def cmd_polls(args) -> None:
+    """AP poll: refresh, then project next week's poll (or backtest the projection)."""
+    from ncaab import pollproj, report
+    con, league, st = _league_db(args)
+    season = args.season
+    try:
+        if not args.no_fetch:
+            refresh_polls(con, league, season, args.history)
+        if args.backtest:
+            seasons = [s for s, in con.execute("SELECT DISTINCT season FROM polls WHERE season < ? ORDER BY 1",
+                                               [season]).fetchall()]
+            p = pollproj.backtest(con, seasons, st.margin_sd, n=args.sims)
+            import pandas as pd
+            pd.set_option("display.width", 200)
+            print(f"{league} AP poll projection, each season held out ({len(p)} team-weeks)")
+            print(pollproj.summarize(p).astype(float).round(3).to_string())
+            print("\nP(top 25) calibration:")
+            print(pollproj.calibration(p).round(3).to_string(index=False))
+            return
+        proj = pollproj.project(con, season, st.margin_sd, n=args.sims)
+        if proj is None:
+            print(f"no {league} AP poll stored for season {season}")
+            return
+        report.save_projection(con, season, proj)
+        sim = proj["sim"]
+        print(f"{league}: next AP poll after week {proj['poll_week']} (due ~{proj['next_poll']:%b %d}), "
+              f"{args.sims} simulations; model fit on {proj['train_rows']} team-weeks from {proj['train_seasons']}")
+        top = sim[sim["p_top25"] >= 0.01].head(args.top)
+        print(f"{'team':24} {'AP':>3} {'ours':>4} {'proj':>5} {'80% range':>9} {'top25':>6} {'top10':>6} {'#1':>5}")
+        for tid, r in top.iterrows():
+            print(f"{r.team[:24]:24} {r.ap_rank or '-':>3} {r.our_rank:>4} {r.rank_med:>5.0f} "
+                  f"{f'{r.rank_lo:.0f}-{r.rank_hi:.0f}':>9} {r.p_top25:>6.0%} {r.p_top10:>6.0%} {r.p_1:>5.0%}")
+    finally:
+        con.close()
+
+
+def cmd_report(args) -> None:
+    from ncaab import report
+    con, league, st = _league_db(args)
+    try:
+        rep = report.run(con, args.season, league, st.margin_sd, fetch=not args.no_fetch)
+        if not args.dry_run:
+            report.save(con, rep)
+        print(report.text(rep))
+        if args.json:
+            import json
+            Path(args.json).write_text(json.dumps(rep, indent=2, default=str))
+    finally:
+        con.close()
+    if args.strict and not all(c["ok"] for c in rep["checks"]):
+        raise SystemExit("data checks failed")
+
+
+def cmd_tune(args) -> None:
+    from ncaab import tune
+    con, league, st = _league_db(args)
+    try:
+        e = tune.run(con, league, args.last, apply=args.apply)
+    finally:
+        con.close()
+    text = tune.ledger_text(e)
+    print(text)
+    if args.ledger:
+        path = Path(args.ledger)
+        head = "# Tuning ledger\n\nOne entry per run of `ncaab tune` (weekly in `.github/workflows/tune.yml`).\n\n"
+        old = path.read_text() if path.exists() else head
+        path.write_text(old.rstrip("\n") + "\n\n" + text)
+
+
+
 def main(argv: list[str] | None = None) -> None:
     load_dotenv()
     p = argparse.ArgumentParser(prog="ncaab", description=__doc__)
@@ -704,6 +836,8 @@ def main(argv: list[str] | None = None) -> None:
     dl.add_argument("--season", type=int, default=current_season())
     dl.add_argument("--force", action="store_true")
     dl.add_argument("--women", action="store_true", help="women's games instead (no API calls; data/ncaaw.duckdb)")
+    dl.add_argument("--history", type=int, default=None, metavar="FIRST_SEASON",
+                    help="also load past seasons from FIRST_SEASON on (once), for tuning and the AP poll model")
     dl.set_defaults(fn=cmd_daily)
 
     st = sub.add_parser("site", help="build the static dashboard (no API calls)")
@@ -729,7 +863,7 @@ def main(argv: list[str] | None = None) -> None:
     t.add_argument("--last", type=int, default=current_season() - 1)
     t.add_argument("--ridge", type=float, default=None, help="default 300")
     t.add_argument("--prior", type=float, default=None, help="default 0.8; 0 = off")
-    t.add_argument("--half-life", type=float, default=None)
+    t.add_argument("--half-life", type=float, default=None, help="days; 0 = off; default from settings.json")
     t.add_argument("--sd", type=float, default=None, help="win-probability spread; default 11.4 (men), 11.8 (women)")
     t.add_argument("--women", action="store_true", help="women's games instead (data/ncaaw.duckdb)")
     t.add_argument("--to-date", action="store_true",
@@ -748,6 +882,32 @@ def main(argv: list[str] | None = None) -> None:
     t.add_argument("--half-lives", type=float, nargs="+", default=[0],
                    help="days; 0 = no recency weighting")
     t.set_defaults(fn=cmd_backtest)
+
+    pl = sub.add_parser("polls", help="AP poll: fetch, and project next week's poll from the schedule")
+    pl.add_argument("--season", type=int, default=current_season())
+    pl.add_argument("--women", action="store_true")
+    pl.add_argument("--history", type=int, default=POLL_HISTORY_FROM, help="first past season to fetch")
+    pl.add_argument("--no-fetch", action="store_true", help="use the stored polls only")
+    pl.add_argument("--backtest", action="store_true", help="score the projection on past seasons instead")
+    pl.add_argument("--sims", type=int, default=4000)
+    pl.add_argument("--top", type=int, default=35)
+    pl.set_defaults(fn=cmd_polls)
+
+    rp = sub.add_parser("report", help="model report card: data checks, accuracy so far, NET and AP comparison")
+    rp.add_argument("--season", type=int, default=current_season())
+    rp.add_argument("--women", action="store_true")
+    rp.add_argument("--no-fetch", action="store_true", help="skip NET (ncaa.com)")
+    rp.add_argument("--dry-run", action="store_true", help="do not store the report")
+    rp.add_argument("--json", default=None, help="also write the report here")
+    rp.add_argument("--strict", action="store_true", help="exit with an error when a data check fails")
+    rp.set_defaults(fn=cmd_report)
+
+    tu = sub.add_parser("tune", help="search rating settings on past seasons; keep a change only if it clearly wins")
+    tu.add_argument("--women", action="store_true")
+    tu.add_argument("--last", type=int, default=current_season() - 1, help="last complete season to use")
+    tu.add_argument("--apply", action="store_true", help="write an accepted change to settings.json")
+    tu.add_argument("--ledger", default=None, help="append the result to this markdown file")
+    tu.set_defaults(fn=cmd_tune)
 
     ln = sub.add_parser("lines", help="fetch past betting lines (for `market`)")
     ln.add_argument("--first", type=int, default=2022)

@@ -55,7 +55,15 @@ jobs:
       - name: Update games, players, ratings, schedule
         env:
           CBBD_API_KEY: ${{ secrets.CBBD_API_KEY }}
-        run: uv run ncaab daily
+        run: uv run ncaab daily --history 2022     # past seasons load once (~100 calls), then cost nothing
+
+      # AP poll projection (ESPN polls, no CBBD calls) and the model report card. Both are
+      # optional: a failure leaves the site without that page's update.
+      - name: AP poll projection and model report
+        continue-on-error: true
+        run: |
+          uv run ncaab polls --no-fetch
+          uv run ncaab report
 
       - name: Save database
         uses: actions/cache/save@v4
@@ -64,12 +72,30 @@ jobs:
           key: ncaab-db-${{ github.run_id }}
 
       # Women's games, schedule and ratings from the sportsdataverse season files: no API
-      # calls, about 3 seconds, rebuilt from scratch each run (so not cached). Optional:
-      # a failure leaves the men's site to deploy without the women's pages.
-      - name: Women's games and ratings
+      # calls. Past seasons (for tuning and the poll model), AP polls and report history
+      # are kept in the Actions cache; this season is reloaded every run. Optional: a
+      # failure leaves the men's site to deploy without the women's pages.
+      - name: Restore women's database
+        uses: actions/cache/restore@v4
+        with:
+          path: data/ncaaw.duckdb
+          key: ncaaw-db-${{ github.run_id }}
+          restore-keys: ncaaw-db-
+
+      - name: Women's games, ratings, AP poll projection and report
         id: women
         continue-on-error: true
-        run: uv run ncaab daily --women
+        run: |
+          uv run ncaab daily --women --history 2021
+          uv run ncaab polls --women --no-fetch || echo "::warning::women's AP projection failed"
+          uv run ncaab report --women || echo "::warning::women's report failed"
+
+      - name: Save women's database
+        if: steps.women.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: data/ncaaw.duckdb
+          key: ncaaw-db-${{ github.run_id }}
 
       - name: Build site
         run: uv run ncaab site --out site

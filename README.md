@@ -22,6 +22,8 @@ A public dashboard on GitHub Pages, rebuilt twice a day and on every push to `ma
 | Matchup | Any two teams: projection at their next meeting's venue (or one you pick), Pinnacle's spread, total and moneyline next to the model's, each team's strengths and weaknesses, the key battles, and who is missing. Every game row links here |
 | Availability | Your injury notes, then rotation players who missed recent games or lost minutes |
 | Bracket | After Selection Sunday: each team's chance to reach each round. Before it: last season's bracket as the model saw it the day before, next to what happened |
+| AP poll | Next week's AP Top 25, projected: each team's likely rank, 80% range, and chance to be top 25, top 10, and No. 1, plus how earlier projections did |
+| Model | The report card: accuracy so far this season, win-probability calibration, agreement with NET and the AP poll, data checks, and the trend |
 | Team (click any team) | Rating by week, opponent-adjusted percentiles, rotation with status, upcoming games, recent results |
 
 Each run does this:
@@ -249,9 +251,59 @@ The rating model is the men's, tested on women's games (2022–23 to 2025–26, 
 | Home-court edge | 2.85 pts | 3.02 pts |
 | Win-probability spread (`MARGIN_SD`) | 11.8 | 11.4 |
 
-Win probabilities landed within 2 points of actual results in every 10-point band (about 3,500 games each). Tuning the ridge and preseason prior for women changed the margin RMSE by 0.02, so they stay the men's. Opponents' three-point percentage carried over from Nov–Dec to Jan–Mar at 0.00–0.07 for women (the team luck note uses these numbers); the share of threes allowed at 0.51–0.57.
+Win probabilities landed within 2 points of actual results in every 10-point band (about 3,500 games each). The women now have their own settings (`src/ncaab/settings.json`): ridge 200 (men 300), recency half-life 120 days (men: off), and 100% of last season's rating as the starting point (men 80%). On the 2021–22 to 2025–26 holdout they beat the men's settings in all 5 seasons: margin RMSE 12.085 → 12.046, log loss 0.4858 → 0.4839, and in the NCAA tournaments (not used to choose them) RMSE 12.24 → 12.11. This season through Dec 13, margin RMSE fell from 13.08 to 12.98 and the margin slope from 1.09 to 1.00 (the old settings underpredicted margins). The win-probability spread stays 11.8: 12.3 helped the regular season by 0.0002 in log loss and hurt the tournaments by 0.002. Opponents' three-point percentage carried over from Nov–Dec to Jan–Mar at 0.00–0.07 for women (the team luck note uses these numbers); the share of threes allowed at 0.51–0.57.
 
 Not on the women's site yet: player pages and availability (needs the player box score files), shot profile and pace, betting lines (no free women's source found), and the bracket (the files have no seeds; a `brackets/w/<season>.csv` file would supply them in March).
+
+## AP poll projection
+
+`ncaab polls` projects next week's AP Top 25 (men's and women's), for questions like who will be ranked next week and who can reach No. 1.
+
+```bash
+uv run ncaab polls                    # fetch polls, project the next one
+uv run ncaab polls --women
+uv run ncaab polls --backtest         # score the method on past seasons
+```
+
+**How it works.**
+
+1. Every weekly AP poll since 2021–22 comes from ESPN's public API (`polls` table; about 20 requests a season, no CBBD calls). Men's ESPN team ids are matched to ours by name; every team matched.
+2. A linear model learns how voters move a team from one poll to the next. Inputs: this week's vote share (points ÷ 25 × voters), our rating, wins, losses, upset wins (weighted by how unlikely), bad losses (weighted by how likely the win was), and the margin against expectation. Noise comes from the model's misses, separately for the top 5, 6–15, 16–25, and others, and for teams that lost or did not.
+3. The week's games are simulated 4,000 times from this site's win probabilities. Games already played count with their real results. Each simulation produces a poll; the projection is the spread of ranks across them.
+
+**Backtest.** Each of 2021–22 to 2025–26 was held out in turn: the model was fit on the other seasons, then every week of the held-out season was projected before its games (87 weeks a league). Baselines: "no change" (next poll = this poll) and "persistence" (how often a team at each rank stayed in the top 25, from the other seasons).
+
+| | Men | Women |
+|---|---|---|
+| Top-25 membership, Brier score (lower is better): model / persistence | 0.055 / 0.061 | 0.035 / 0.039 |
+| No. 1, Brier × 100: model / persistence | 0.72 / 0.74 | 0.23 / 0.19 |
+| Top 25 named correctly, per week: model / no change | 22.7 / 22.7 | 23.6 / 23.6 |
+| Rank miss for teams ranked both weeks: model / no change | 2.63 / 2.56 | 1.75 / 1.74 |
+| Real rank inside the 80% range | 81% | 84% |
+
+The model beats persistence on top-25 chances in all 10 league-seasons. It does not beat "no change" as a single best guess of rank: most teams barely move, and the value is in the probabilities. Known weakness: teams on the bubble are underrated. Teams given a 20–40% chance of making the top 25 made it about 45% of the time. The women's No. 1 chance is less sharp than "the No. 1 stays No. 1", which held almost every week in 2022–2024.
+
+Each projection the site shows is stored (`poll_projections`) and scored on the Model page when its poll comes out.
+
+## Report card and weekly tuning
+
+**Every update** (`ncaab report`, in the daily job) checks the data and the model, stores the result (`model_reports`), and shows it on the Model page:
+
+- data checks: duplicate rows, games with one side missing, scores that disagree, teams with few games;
+- accuracy so far: every game day predicted from ratings fit on the days before it (`backtest --to-date`), overall and the last 14 days, with calibration;
+- outside rankings: rank correlation and top-25 overlap with the NCAA NET (scraped from ncaa.com) and the AP poll, and whether each team's D1 game count matches NET's record;
+- the last AP projection, scored.
+
+**Every week** (`.github/workflows/tune.yml`, Tuesday morning) `ncaab tune` searches the rating settings for each league on the last 5 complete seasons and keeps a change only when all of these hold:
+
+1. holdout margin RMSE improves by at least 0.02 points;
+2. holdout log loss does not rise;
+3. the change wins in at least 4 of the 5 seasons;
+4. NCAA tournament log loss (never used to choose) rises by no more than 0.003.
+
+The win-probability spread is re-checked the same way. A passing change is pushed to a branch `tune/<date>` with an entry in `docs/tuning_ledger.md`, and an issue opens with the evidence and a link to create the pull request. A person merges it. The job can only change `src/ncaab/settings.json`; it never edits the backtest, the data, or the tests. Every run, change or not, writes its results and a fresh AP-projection backtest to the job summary. (GitHub Actions in this repository may not open pull requests itself; turning on "Allow GitHub Actions to create and approve pull requests" in the repository settings would let the job open the pull request directly.)
+
+The poll model needs no tuning job: it is refit from all stored polls on every update.
 
 ## Shot profile and pace (ESPN play-by-play)
 
@@ -306,6 +358,8 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 - The tournament shows no change, as expected: by March the prior carries little weight.
 - Agreement with KenPom's top 30 in mid-December 2026 rose from a rank correlation of 0.67 to 0.88.
 
+- Scaling the starting point by returning minutes (the share of last season's minutes played by players who have appeared this season) did not help: on the women's 2021–22 to 2025–26 holdout the best version lowered margin RMSE by 0.006 overall and 0.010 before mid-January. It is not used.
+
 ## Layout
 
 | Path | Purpose |
@@ -318,6 +372,11 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 | `src/ncaab/odds.py` | Current Pinnacle lines for the dashboard |
 | `src/ncaab/pbp.py` | ESPN play-by-play: shot locations, pace, transition per team |
 | `src/ncaab/women.py` | Women's games and schedule from the sportsdataverse files |
+| `src/ncaab/settings.json`, `settings.py` | Tunable rating settings per league (ridge, recency, prior, win-probability spread) |
+| `src/ncaab/polls.py` | AP polls from ESPN, every week of a season |
+| `src/ncaab/pollproj.py` | AP poll projection: voter model, simulation, backtest |
+| `src/ncaab/report.py` | Report card: data checks, accuracy so far, NET and AP comparison |
+| `src/ncaab/tune.py` | Weekly settings search with the acceptance bars |
 | `src/ncaab/lineratings.py` | Ratings fitted to closing lines; the 50/50 projection blend |
 | `src/ncaab/bracket.py` | Bracket files, past-bracket rebuild, Monte Carlo simulation |
 | `src/ncaab/profile.py` | Opponent-adjusted stats, team profiles, head-to-head data |
@@ -326,12 +385,14 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 | `src/ncaab/espn.py` | ESPN's unofficial injury feed (fails soft) |
 | `src/ncaab/site.py`, `site_static/` | Static dashboard builder and its front end |
 | `.github/workflows/daily.yml` | Twice-daily update and GitHub Pages deploy |
+| `.github/workflows/tune.yml` | Weekly tuning: proposes settings changes as a branch and an issue |
+| `docs/tuning_ledger.md` | Accepted tuning changes, with the evidence |
 | `.claude/skills/scout/` | Claude Code skill: scouting reports from `profile` / `matchup --json` |
 | `brackets/` | Bracket CSV files (`2026.csv` is a real example) |
 | `src/ncaab/flatten.py` | API payload to flat row; possession formula |
 | `src/ncaab/ingest.py` | Date-window fetching, upserts, call logging |
 | `src/ncaab/client.py` | Wrapper over the `cbbd` client with retries |
-| `src/ncaab/cli.py` | `init`, `backfill`, `update`, `status`, `ratings`, `compare`, `matchup`, `profile`, `schedule`, `players`, `availability`, `daily`, `site`, `backtest`, `bracket`, `lines`, `market` |
+| `src/ncaab/cli.py` | `init`, `backfill`, `update`, `status`, `ratings`, `compare`, `matchup`, `profile`, `schedule`, `players`, `availability`, `daily`, `site`, `backtest`, `bracket`, `lines`, `market`, `polls`, `report`, `tune` |
 | `data/ncaab.duckdb` | The database (not committed) |
 
 ## Data notes

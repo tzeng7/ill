@@ -1,0 +1,382 @@
+"""Next week's AP Top 25: how the poll moves, learned from past polls, then simulated.
+
+Model. For each team, next poll's vote share (points / (25 x voters)) is a
+linear function of this poll's share, our rating, and the week's results:
+
+    share_next = b0 + b1*share + b2*rating + b3*(share>0) + b4*wins + b5*losses
+               + b6*upset_wins + b7*bad_losses + b8*surprise + b9*losses*share + noise
+
+- upset_wins: sum over wins of (1 - our pre-game win chance); beating a better team counts more
+- bad_losses: sum over losses of our pre-game win chance; losing a game you should win costs more
+- surprise: sum of (actual - predicted margin) / 10, how much better or worse than expected
+- rating: our adj_em before the week, in units of 10 points
+- noise: normal, with its SD estimated from the residuals per group of current rank and
+  whether the team lost that week
+
+Coefficients come from every pair of consecutive regular-season polls in the
+stored seasons (`fit_model`). Projection (`project`) simulates the week's
+scheduled games from our win probabilities (margin ~ Normal(predicted, margin_sd)),
+computes each team's next share per simulation, and ranks the top 25. The
+backtest (`backtest`) holds each season out, fits on the others, and scores
+the projection of every week of the held-out season against the real poll.
+
+Candidates: teams in this poll (ranked or receiving votes) plus our top 60, so
+an unranked team can enter.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+
+import duckdb
+import numpy as np
+import pandas as pd
+
+from . import ratings
+
+FEATURES = ["share", "rating", "in_poll", "wins", "losses", "upset_wins", "bad_losses", "surprise",
+            "loss_x_share"]
+TOP_RATED = 60
+N_SIMS = 4000
+
+
+# --- Polls -------------------------------------------------------------------
+
+def poll_table(con: duckdb.DuckDBPyConnection, season: int, season_type: int, week: int) -> pd.DataFrame:
+    """One poll: team_id, rank (0 = receiving votes), points, share."""
+    p = con.execute("""SELECT team_id, rank, points, first_place FROM polls
+                       WHERE season = ? AND season_type = ? AND week = ? AND team_id IS NOT NULL""",
+                    [season, season_type, week]).df()
+    voters = max(int(p["first_place"].sum()), 1)
+    p["share"] = p["points"] / (25 * voters)
+    return p.set_index("team_id")
+
+
+def poll_pairs(con: duckdb.DuckDBPyConnection, season: int) -> list[tuple]:
+    """Consecutive regular-season polls: (type, week, date) of this poll and the next."""
+    w = con.execute("""SELECT DISTINCT season_type, week, poll_date FROM polls
+                       WHERE season = ? AND season_type IN (1, 2) ORDER BY poll_date""", [season]).fetchall()
+    return [(a, b) for a, b in zip(w, w[1:])]
+
+
+# --- Games and features ---------------------------------------------------------
+
+def game_predictions(f: ratings.Fit, g: pd.DataFrame) -> np.ndarray:
+    """Predicted margin for team_id vs opponent_id rows (is_home, neutral_site). NaN when unrated."""
+    r = f.ratings.set_index("team_id")
+    ok = g["team_id"].isin(r.index) & g["opponent_id"].isin(r.index)
+    out = np.full(len(g), np.nan)
+    if not ok.any():
+        return out
+    a, b = r.loc[g.loc[ok, "team_id"]], r.loc[g.loc[ok, "opponent_id"]]
+    site = np.where(g.loc[ok, "neutral_site"], 0, np.where(g.loc[ok, "is_home"], 1, -1))
+    poss = a["adj_t"].to_numpy() + b["adj_t"].to_numpy() - f.avg_tempo
+    ea = a["adj_o"].to_numpy() + b["adj_d"].to_numpy() - f.avg_eff + f.hca * site
+    eb = b["adj_o"].to_numpy() + a["adj_d"].to_numpy() - f.avg_eff - f.hca * site
+    out[ok.to_numpy()] = (ea - eb) * poss / 100
+    return out
+
+
+def _phi(x):
+    from math import erf, sqrt
+    return 0.5 * (1 + np.vectorize(erf)(np.asarray(x) / sqrt(2)))
+
+
+def features(cands: pd.DataFrame, games: pd.DataFrame, margins: np.ndarray, sd: float) -> np.ndarray:
+    """Feature matrix, one row per candidate, for one set of game margins.
+
+    cands: index team_id, columns share, rating, in_poll. games: team-level rows
+    (team_id, pred_margin), one per team per game; margins: that team's margin.
+    """
+    return _Features(cands, games, sd)(margins)
+
+
+class _Features:
+    """features() with the per-game work done once, for many simulated margins."""
+
+    def __init__(self, cands: pd.DataFrame, games: pd.DataFrame, sd: float):
+        pos = pd.Series(np.arange(len(cands)), index=cands.index)
+        self.idx = pos.reindex(games["team_id"]).to_numpy()
+        keep = ~np.isnan(self.idx)
+        self.keep, self.idx = keep, self.idx[keep].astype(int)
+        self.pred = games["pred_margin"].to_numpy()[keep]
+        self.p = _phi(self.pred / sd)
+        self.n = len(cands)
+        self.base = cands[["share", "rating", "in_poll"]].to_numpy(dtype=float)
+
+    def __call__(self, margins: np.ndarray) -> np.ndarray:
+        m = np.asarray(margins)[self.keep]
+        won = m > 0
+        b = lambda w: np.bincount(self.idx, weights=w, minlength=self.n)
+        wins, losses = b(won.astype(float)), b((~won).astype(float))
+        X = np.c_[self.base, wins, losses, b(np.where(won, 1 - self.p, 0.0)),
+                  b(np.where(~won, self.p, 0.0)), b((m - self.pred) / 10), losses * self.base[:, 0]]
+        return X
+
+
+def week_setup(con: duckdb.DuckDBPyConnection, season: int, poll: pd.DataFrame, as_of: date,
+               games: pd.DataFrame, prior=None) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Candidates (share, rating, in_poll) and the candidates' games with predicted margins.
+
+    games: one row per team per game: team_id, opponent_id, is_home, neutral_site
+    (and margin, for past weeks).
+    """
+    f = ratings.fit(con, season, as_of=as_of, prior=prior)
+    r = f.ratings.set_index("team_id")
+    top = r.nsmallest(TOP_RATED, "rank").index
+    ids = poll.index.union(top).intersection(r.index)
+    cands = pd.DataFrame(index=ids)
+    cands["share"] = poll["share"].reindex(ids).fillna(0.0)
+    cands["in_poll"] = (cands["share"] > 0).astype(float)
+    cands["rating"] = r.loc[ids, "adj_em"] / 10
+    cands["team"] = r.loc[ids, "team"]
+    cands["our_rank"] = r.loc[ids, "rank"]
+    cands["ap_rank"] = poll["rank"].reindex(ids).fillna(0).astype(int)
+    g = games[games["team_id"].isin(ids)].copy()
+    g["pred_margin"] = game_predictions(f, g)
+    return cands, g.dropna(subset=["pred_margin"])
+
+
+def _past_games(con, season: int, start: datetime, end: datetime) -> pd.DataFrame:
+    return con.execute("""SELECT team_id, opponent_id, is_home, neutral_site, game_id,
+                                 pts - opp_pts AS margin
+                          FROM d1_team_games WHERE season = ? AND start_date > ? AND start_date < ?""",
+                       [season, start, end]).df()
+
+
+def training_rows(con: duckdb.DuckDBPyConnection, seasons: list[int], sd: float) -> pd.DataFrame:
+    """One row per candidate per pair of consecutive polls, with the real results and next share."""
+    rows = []
+    for s in seasons:
+        prior = ratings.preseason_prior(con, s)
+        for (ta, wa, da), (tb, wb, db_) in poll_pairs(con, s):
+            a, b = poll_table(con, s, ta, wa), poll_table(con, s, tb, wb)
+            games = _past_games(con, s, da, db_)
+            as_of = (da - timedelta(days=1)).date()
+            try:
+                cands, g = week_setup(con, s, a, as_of, games, prior)
+            except ValueError:                       # no games yet before the preseason poll
+                continue
+            X = pd.DataFrame(features(cands, g, g["margin"].to_numpy(), sd), index=cands.index,
+                             columns=FEATURES)
+            X["target"] = b["share"].reindex(cands.index).fillna(0.0)
+            X["ap_rank"] = cands["ap_rank"]
+            X["next_rank"] = b["rank"].reindex(cands.index).fillna(0).astype(int)
+            X["season"], X["week"], X["poll_date"] = s, wb, db_
+            rows.append(X.reset_index(names="team_id"))
+    return pd.concat(rows, ignore_index=True)
+
+
+# --- Model -----------------------------------------------------------------------
+
+@dataclass
+class Model:
+    coef: np.ndarray                   # intercept first, then FEATURES
+    band_sd: np.ndarray                # residual SD per noise group (_noise_group)
+    n: int
+
+
+RANK_GROUPS = [0, 5, 15, 25]          # noise groups: top 5, 6-15, 16-25, others (votes or unranked)
+
+
+def _noise_group(rank: np.ndarray, losses: np.ndarray) -> np.ndarray:
+    """Noise group: current AP rank group x whether the team lost a game this week.
+
+    Voters barely move a team that won as expected, and the top teams least of all;
+    losses cause the big moves.
+    """
+    r = np.where(np.asarray(rank) >= 1, rank, 99)
+    band = np.digitize(r, RANK_GROUPS[1:], right=True)
+    return band * 2 + (np.asarray(losses) > 0)
+
+
+def fit_model(rows: pd.DataFrame, ridge: float = 1.0) -> Model:
+    X = np.c_[np.ones(len(rows)), rows[FEATURES].to_numpy(dtype=float)]
+    y = rows["target"].to_numpy(dtype=float)
+    pen = ridge * np.eye(X.shape[1])
+    pen[0, 0] = 0.0
+    coef = np.linalg.solve(X.T @ X + pen, X.T @ y)
+    res = y - np.clip(X @ coef, 0, None)
+    grp = _noise_group(rows["ap_rank"].to_numpy(), rows["losses"].to_numpy())
+    k = len(RANK_GROUPS) * 2
+    sds = np.array([res[grp == i].std() if (grp == i).sum() > 20 else res.std() for i in range(k)])
+    return Model(coef, sds, len(rows))
+
+
+def predict_share(m: Model, X: np.ndarray, rank: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    losses = X[:, FEATURES.index("losses")]
+    return np.c_[np.ones(len(X)), X] @ m.coef, m.band_sd[_noise_group(rank, losses)]
+
+
+# --- Simulation ------------------------------------------------------------------
+
+def simulate(m: Model, cands: pd.DataFrame, g: pd.DataFrame, sd: float, n: int = N_SIMS,
+             seed: int = 0, pin_known: bool = False) -> pd.DataFrame:
+    """Distribution of the next poll's rank per candidate.
+
+    Each game is drawn once per simulation, so both teams' rows see the same
+    result (margin ~ Normal(predicted, sd)). With pin_known, rows whose `margin`
+    is known (games already played) keep that margin in every simulation.
+    """
+    rng = np.random.default_rng(seed)
+    codes, uniq = pd.factorize(g["game_id"].astype(str))
+    sign = np.where(g["team_id"].to_numpy() < g["opponent_id"].to_numpy(), 1.0, -1.0)
+    low_pred = np.zeros(len(uniq))                    # the lower-id team's predicted margin
+    low_pred[codes] = sign * g["pred_margin"].to_numpy()
+    low_known = np.full(len(uniq), np.nan)
+    if pin_known and "margin" in g:
+        k = g["margin"].notna().to_numpy()
+        low_known[codes[k]] = sign[k] * g["margin"].to_numpy()[k]
+    fixed = ~np.isnan(low_known)
+    feats = _Features(cands, g, sd)
+    cur_rank = cands["ap_rank"].to_numpy()
+    ranks = np.zeros((n, len(cands)), dtype=np.int16)
+    tot = np.zeros(len(cands))
+    for i in range(n):
+        draw = np.where(fixed, low_known, low_pred + rng.normal(0, sd, len(uniq)))
+        mu, s = predict_share(m, feats(sign * draw[codes]), cur_rank)
+        nxt = np.clip(mu + rng.normal(0, 1, len(mu)) * s, 0, None)
+        r = np.empty(len(nxt), dtype=np.int16)
+        r[np.argsort(-nxt)] = np.arange(1, len(nxt) + 1)
+        ranks[i] = r
+        tot += nxt
+    out = cands[["team", "ap_rank", "our_rank", "share"]].copy()
+    out["p_top25"], out["p_top10"] = (ranks <= 25).mean(axis=0), (ranks <= 10).mean(axis=0)
+    out["p_top5"], out["p_1"] = (ranks <= 5).mean(axis=0), (ranks == 1).mean(axis=0)
+    out["exp_share"] = tot / n
+    out["rank_lo"] = np.percentile(ranks, 10, axis=0)          # 80% interval
+    out["rank_med"] = np.median(ranks, axis=0)
+    out["rank_hi"] = np.percentile(ranks, 90, axis=0)
+    return out.sort_values("exp_share", ascending=False)
+
+
+# --- Backtest --------------------------------------------------------------------
+
+def backtest(con: duckdb.DuckDBPyConnection, seasons: list[int], sd: float, n: int = 1000) -> pd.DataFrame:
+    """Leave-one-season-out: project each week of a held-out season from a model fit on
+    the other seasons, before the week's games. One row per candidate per week, with
+    the projection and the real next poll (next_rank 0 = unranked)."""
+    rows = training_rows(con, seasons, sd)
+    out = []
+    for s in seasons:
+        m = fit_model(rows[rows["season"] != s])
+        prior = ratings.preseason_prior(con, s)
+        for (ta, wa, da), (tb, wb, db_) in poll_pairs(con, s):
+            a, b = poll_table(con, s, ta, wa), poll_table(con, s, tb, wb)
+            try:
+                cands, g = week_setup(con, s, a, (da - timedelta(days=1)).date(),
+                                      _past_games(con, s, da, db_), prior)
+            except ValueError:
+                continue
+            sim = simulate(m, cands, g, sd, n=n, seed=wb)
+            sim["next_rank"] = b["rank"].reindex(sim.index).fillna(0).astype(int)
+            sim["season"], sim["week"] = s, wb
+            out.append(sim.reset_index(names="team_id"))
+    return pd.concat(out, ignore_index=True)
+
+
+def _bucket(rank: pd.Series) -> pd.Series:
+    """Current-rank bucket for the persistence baseline: 1..25 each, then 'votes', then 'none'."""
+    return rank.where(rank >= 1, -1).astype(int)
+
+
+def summarize(p: pd.DataFrame) -> pd.DataFrame:
+    """Model vs two baselines, per held-out season and overall.
+
+    - no change: next poll = this poll (probabilities 0 or 1, rank unchanged)
+    - persistence: P(top 25 next week | rank this week) and P(#1 | rank) from the
+      other seasons, the fair probabilistic baseline
+    """
+    p = p.copy()
+    p["in25"] = ((p["next_rank"] >= 1) & (p["next_rank"] <= 25)).astype(float)
+    p["is1"] = (p["next_rank"] == 1).astype(float)
+    p["bucket"] = _bucket(p["ap_rank"])
+    out = {}
+    for s in sorted(p["season"].unique()) + ["all"]:
+        g = p if s == "all" else p[p["season"] == s]
+        if s == "all":
+            base25 = pd.concat([_persist(p[p.season != t], p[p.season == t], "in25") for t in p.season.unique()])
+            base1 = pd.concat([_persist(p[p.season != t], p[p.season == t], "is1") for t in p.season.unique()])
+        else:
+            base25 = _persist(p[p.season != s], g, "in25")
+            base1 = _persist(p[p.season != s], g, "is1")
+        weeks = g.groupby(["season", "week"]).ngroups
+        both = g[(g["next_rank"] >= 1) & (g["ap_rank"] >= 1)]
+        hits = sum(len(set(w.nlargest(25, "exp_share").team_id) & set(w[w.in25 > 0].team_id))
+                   for _, w in g.groupby(["season", "week"]))
+        hits_base = sum(len(set(w[(w.ap_rank >= 1)].team_id) & set(w[w.in25 > 0].team_id))
+                        for _, w in g.groupby(["season", "week"]))
+        out[s] = {
+            "weeks": weeks,
+            "top25_hits": hits / weeks, "top25_hits_nochange": hits_base / weeks,
+            "brier25": ((g.p_top25 - g.in25) ** 2).mean(),
+            "brier25_persist": ((base25.reindex(g.index) - g.in25) ** 2).mean(),
+            "brier1_x100": 100 * ((g.p_1 - g.is1) ** 2).mean(),
+            "brier1_persist_x100": 100 * ((base1.reindex(g.index) - g.is1) ** 2).mean(),
+            "rank_mae": (both.rank_med - both.next_rank).abs().mean(),
+            "rank_mae_nochange": (both.ap_rank - both.next_rank).abs().mean(),
+            "covered80": ((both.next_rank >= both.rank_lo) & (both.next_rank <= both.rank_hi)).mean(),
+        }
+    return pd.DataFrame(out).T
+
+
+def _persist(train: pd.DataFrame, test: pd.DataFrame, col: str) -> pd.Series:
+    rate = train.groupby(_bucket(train["ap_rank"]))[col].mean()
+    return _bucket(test["ap_rank"]).map(rate).fillna(train[col].mean())
+
+
+def calibration(p: pd.DataFrame, col: str = "p_top25") -> pd.DataFrame:
+    y = ((p["next_rank"] >= 1) & (p["next_rank"] <= 25)) if col == "p_top25" else (p["next_rank"] == 1)
+    cut = pd.cut(p[col], [-0.001, 0.05, 0.2, 0.4, 0.6, 0.8, 0.95, 1.0])
+    return pd.DataFrame({"pred": p[col], "actual": y.astype(float)}).groupby(cut, observed=True).agg(
+        teams=("pred", "size"), predicted=("pred", "mean"), actual=("actual", "mean")).reset_index()
+
+
+# --- Live projection --------------------------------------------------------------
+
+def upcoming_games(con: duckdb.DuckDBPyConnection, season: int, start: datetime, end: datetime) -> pd.DataFrame:
+    """Scheduled games in [start, end) as team-level rows (both teams)."""
+    s = con.execute("""SELECT game_id, home_team_id, away_team_id, neutral_site FROM schedule
+                       WHERE season = ? AND start_date >= ? AND start_date < ?
+                         AND home_team_id IS NOT NULL AND away_team_id IS NOT NULL
+                         AND coalesce(status, '') NOT IN ('STATUS_CANCELED', 'STATUS_POSTPONED', 'canceled', 'postponed')""",
+                    [season, start, end]).df()
+    home = pd.DataFrame({"game_id": s["game_id"], "team_id": s["home_team_id"], "opponent_id": s["away_team_id"],
+                         "is_home": True, "neutral_site": s["neutral_site"].fillna(False)})
+    away = pd.DataFrame({"game_id": s["game_id"], "team_id": s["away_team_id"], "opponent_id": s["home_team_id"],
+                         "is_home": False, "neutral_site": s["neutral_site"].fillna(False)})
+    return pd.concat([home, away], ignore_index=True)
+
+
+def project(con: duckdb.DuckDBPyConnection, season: int, sd: float, now: datetime | None = None,
+            train_seasons: list[int] | None = None, n: int = N_SIMS) -> dict | None:
+    """Projection of the next AP poll from the latest stored poll and the schedule.
+
+    Already-played games since the latest poll count with their real results;
+    games still to come before the next poll are simulated. Returns None without
+    a poll this season.
+    """
+    now = now or datetime.utcnow()
+    w = con.execute("""SELECT season_type, week, poll_date FROM polls WHERE season = ? AND season_type IN (1, 2)
+                       ORDER BY poll_date DESC LIMIT 1""", [season]).fetchall()
+    if not w:
+        return None
+    ta, wa, da = w[0]
+    nxt = da + timedelta(days=7)
+    train = train_seasons or [s for s, in con.execute(
+        "SELECT DISTINCT season FROM polls WHERE season < ? ORDER BY season", [season]).fetchall()]
+    rows = training_rows(con, train, sd)
+    m = fit_model(rows)
+    poll = poll_table(con, season, ta, wa)
+    played = _past_games(con, season, da, min(now, nxt))
+    played_ids = set(played["game_id"])
+    future = upcoming_games(con, season, max(now, da), nxt)
+    future = future[~future["game_id"].isin(played_ids)]
+    games = pd.concat([played.drop(columns="margin"), future], ignore_index=True)
+    cands, g = week_setup(con, season, poll, (da - timedelta(days=1)).date(), games)
+    # played games: pin the result by giving the simulation no noise on them
+    g = g.merge(played[["game_id", "team_id", "margin"]], on=["game_id", "team_id"], how="left")
+    sim = simulate(m, cands, g, sd, n, pin_known=True)
+    return {"poll_week": int(wa), "poll_date": da, "next_poll": nxt, "model": m, "sim": sim, "games": g,
+            "train_seasons": train, "train_rows": int(m.n)}

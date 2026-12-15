@@ -228,6 +228,42 @@ def bracket_page(con: duckdb.DuckDBPyConnection, season: int, as_of: date,
             "champion": next((t["team"] for t in rows if t.get("reached") == len(br.ROUNDS) - 1), None)}
 
 
+def polls_page(con: duckdb.DuckDBPyConnection, season: int, as_of: date) -> dict | None:
+    """The latest stored AP poll projection (`ncaab polls`), with past projections scored."""
+    from . import report
+    w = con.execute("SELECT max(for_week_after) FROM poll_projections WHERE season = ?", [season]).fetchone()[0]
+    if w is None:
+        return None
+    p = con.execute("""
+        SELECT p.*, r.team, r.rank AS our_rank
+        FROM poll_projections p LEFT JOIN ratings r
+          ON r.team_id = p.team_id AND r.season = p.season AND r.as_of = ?
+        WHERE p.season = ? AND p.for_week_after = ? AND p.p_top25 >= 0.005
+        ORDER BY p.p_top25 + p.p_top10 + p.p_1 DESC, p.rank_med""", [as_of, season, w]).df()
+    poll = con.execute("""SELECT poll_date FROM polls WHERE season = ? AND week = ? AND season_type IN (1, 2)
+                          ORDER BY poll_date DESC LIMIT 1""", [season, w]).fetchone()
+    teams = [{"id": int(r.team_id), "team": r.team, "ap": int(r.ap_rank) or None,
+              "ours": None if pd.isna(r.our_rank) else int(r.our_rank),
+              "med": float(r.rank_med), "lo": int(round(r.rank_lo)), "hi": int(round(r.rank_hi)),
+              "p25": round(float(r.p_top25), 3), "p10": round(float(r.p_top10), 3), "p1": round(float(r.p_1), 3)}
+             for r in p.itertuples() if isinstance(r.team, str)]
+    teams.sort(key=lambda t: (t["med"], -t["p25"]))
+    return {"season": season, "week": int(w), "poll_date": None if not poll else poll[0].date(),
+            "made_at": p["made_at"].max().isoformat(timespec="minutes") if len(p) else None,
+            "teams": teams, "scored": report.poll_scores(con, season)}
+
+
+def model_page(con: duckdb.DuckDBPyConnection, season: int) -> dict | None:
+    """The latest `ncaab report`, plus key numbers from earlier reports for the trend."""
+    import json as _json
+    from . import report
+    row = con.execute("SELECT report FROM model_reports WHERE season = ? ORDER BY run_at DESC LIMIT 1",
+                      [season]).fetchone()
+    if row is None:
+        return None
+    return {"report": _json.loads(row[0]), "history": report.history(con, season)}
+
+
 def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime | None = None,
           injuries: list[dict] | None = None, fetch_espn: bool = True,
           notes_path: Path | None = None, brackets: Path = BRACKETS, fetch_odds: bool = True,
@@ -343,6 +379,12 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
     _write(out / "data.json", data)
     bk = bracket_page(con, season, as_of, brackets, margin_sd)
     _write(out / "bracket.json", bk)
+    pp = polls_page(con, season, as_of)
+    if pp is not None:
+        _write(out / "polls.json", pp)
+    mp = model_page(con, season)
+    if mp is not None:
+        _write(out / "model.json", mp)
 
     hist_by = {k: g.sort_values("as_of") for k, g in hist.groupby("team_id")}
     avg_poss = dict(con.execute("SELECT team_id, avg(poss) FROM d1_team_games WHERE season = ? "
@@ -392,6 +434,8 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
     return {"teams": len(teams), "games": len(games), "flags": len(avail),
             "espn": None if injuries is None else len(injuries), "notes": len(note_rows),
             "bracket": None if bk is None else f"{bk['mode']} {bk['season']}",
+            "poll_projection": None if pp is None else f"after week {pp['week']}",
+            "model_report": mp is not None,
             "notes_unmatched": [f"{n['team']}: {n['player']}" for n in note_rows if not n["found"]],
             "odds": odds_status, "odds_matched": len(odds_by), "odds_unmatched": odds_missed,
             "line_games": 0 if lf is None else lf.n_games,

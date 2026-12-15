@@ -62,6 +62,9 @@ def site_checks(root: Path, prefix: str = "") -> list[tuple[str, str, int]]:
             checks.append((f"#/matchup/{top[0]}/{top[1]}", "main section .scroll table tbody tr", 12))
     bracket = json.loads((root / "bracket.json").read_text())
     checks.append(("#/bracket", "main table tbody tr", 64) if bracket else ("#/bracket", "main h1", 1))
+    # AP poll projection and model report: full tables when their data was built, else the empty-state page.
+    checks.append(("#/polls", "main table.polls tbody tr", 25) if (root / "polls.json").exists() else ("#/polls", "main h1", 1))
+    checks.append(("#/model", "main .stat-tiles .tile", 3) if (root / "model.json").exists() else ("#/model", "main h1", 1))
     return [(prefix + route, sel, n) for route, sel, n in checks]
 
 

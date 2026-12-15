@@ -33,12 +33,12 @@ FILES = {
 USER_AGENT = "ncaab-dashboard"
 DB_PATH = Path("data/ncaaw.duckdb")
 
-# Win probability = Phi(margin / MARGIN_SD). 11.8 minimized log loss on 18,313
-# regular-season women's games, 2022-23 to 2025-26, each projected from ratings fit
-# on earlier games only (backtest.holdout). The men's value is 11.4. The other
-# rating settings (ridge, preseason prior) are the men's: tuning them for women
-# changed the average margin miss by 0.02 points.
-MARGIN_SD = 11.8
+# Rating settings (ridge, recency, preseason prior, win-probability spread) are
+# in settings.json under "women"; settings.activate("women") applies them.
+# Win probability = Phi(margin / MARGIN_SD).
+from . import settings as _settings
+
+MARGIN_SD = _settings.load("women").margin_sd
 
 
 def download(season: int, out_dir: Path) -> dict[str, Path]:
@@ -167,6 +167,21 @@ def load_schedule(con: duckdb.DuckDBPyConnection, season: int, schedule: Path) -
         con.execute("ROLLBACK")
         raise
     return con.execute("SELECT count(*) FROM schedule WHERE season = ?", [season]).fetchone()[0]
+
+
+def load_history(con: duckdb.DuckDBPyConnection, first: int, last: int, files_dir: Path) -> dict[int, int]:
+    """Load seasons first..last that are not stored yet, for backtests and tuning.
+
+    The dashboard needs only this season and last season; the weekly tuning job
+    needs more. Returns {season: rows loaded}. Costs no API calls.
+    """
+    loaded = {}
+    for season in range(first, last + 1):
+        if con.execute("SELECT count(*) FROM team_games WHERE season = ?", [season]).fetchall()[0][0]:
+            continue
+        p = download(season, files_dir)
+        loaded[season] = load_season(con, season, p["team_box"], p["schedule"])
+    return loaded
 
 
 def daily(con: duckdb.DuckDBPyConnection, season: int, files_dir: Path) -> dict:

@@ -26,7 +26,9 @@ import pandas as pd
 # through Feb 1, predicting every later D1 game, seasons 2022-2026
 # (10,252 games): 11.26. Per season 11.0-11.5. Slope of actual on predicted
 # margin was 0.96, so predictions are not systematically too timid.
-MARGIN_SD = 11.4   # log-loss-optimal on the regular-season holdout (backtest.py)
+from . import settings as _settings
+
+MARGIN_SD = _settings.load("men").margin_sd   # log-loss-optimal on the regular-season holdout; settings.json
 
 
 @dataclass

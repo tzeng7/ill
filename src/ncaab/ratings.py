@@ -34,12 +34,17 @@ import duckdb
 import numpy as np
 import pandas as pd
 
+from . import settings as _settings_mod
+
+_settings = _settings_mod.load("men")
+
 # Ridge strength for efficiency, in possession-weighted units: how hard each
 # team is pulled toward its preseason starting point (or toward average when
 # there is no prior). 300 is worth about 4 games of possessions.
 # Chosen jointly with PRIOR_REGRESS by backtest (`ncaab backtest --tune`); see
 # README "Preseason priors". Without a prior, the best value was 100.
-EFF_LAMBDA = 300.0
+# The value lives in settings.json, per league (settings.activate switches).
+EFF_LAMBDA = _settings.ridge
 # Used instead when no prior is available (first stored season, or prior off):
 # shrinking toward plain average needs a lighter touch. Tuned without a prior.
 EFF_LAMBDA_NO_PRIOR = 100.0
@@ -55,8 +60,12 @@ HCA_PRIOR_LAMBDA = 200_000.0
 # average at the end of last season, and the ridge penalty pulls toward that
 # starting point instead of toward average. Teams with no rated games last
 # season start at average. 0 turns the prior off.
-# Set by backtest; see README "Preseason priors".
-PRIOR_REGRESS = 0.8
+# Set by backtest; see README "Preseason priors". Value in settings.json.
+PRIOR_REGRESS = _settings.prior_regress
+
+# Recency weighting: a game's weight halves every HALF_LIFE_DAYS days. 0 = off.
+# Value in settings.json. Pass half_life_days=0 to fit() to turn it off.
+HALF_LIFE_DAYS = _settings.half_life_days
 
 # Ridge strength for tempo, in per-game units: game pace noise SD ~5
 # possessions (variance 25), team tempo SD ~3 (variance 9). 25 / 9 ~= 3.
@@ -184,7 +193,7 @@ def preseason_prior(con: duckdb.DuckDBPyConnection, season: int) -> pd.DataFrame
     when last season has no stored games.
     """
     try:
-        last = fit(con, season - 1, prior_regress=0.0)
+        last = fit(con, season - 1, prior_regress=0.0, half_life_days=0)
     except ValueError:
         return None
     r = last.ratings.set_index("team_id")
@@ -203,6 +212,7 @@ def fit(con: duckdb.DuckDBPyConnection, season: int, as_of: date | None = None,
     preseason_prior() result, to skip refitting last season in loops.
     """
     prior_regress = PRIOR_REGRESS if prior_regress is None else prior_regress
+    half_life_days = HALF_LIFE_DAYS if half_life_days is None else half_life_days
     df = load_games(con, season, as_of)
     if df.empty:
         raise ValueError(f"no D1 games stored for season {season}")

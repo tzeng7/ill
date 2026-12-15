@@ -1,0 +1,14 @@
+{
+  "men": {
+    "ridge": 300.0,
+    "half_life_days": 0,
+    "prior_regress": 0.8,
+    "margin_sd": 11.4
+  },
+  "women": {
+    "ridge": 200.0,
+    "half_life_days": 120,
+    "prior_regress": 1.0,
+    "margin_sd": 11.8
+  }
+}
