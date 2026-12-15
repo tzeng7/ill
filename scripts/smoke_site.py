@@ -47,7 +47,14 @@ def main(root: str) -> int:
         (f"#/team/{top[0]}", "main svg path.line", 1),
         (f"#/matchup/{top[0]}/{top[1]}", "main table.battles tbody tr", 5),
         (f"#/matchup/{top[0]}/{top[1]}", "main .proj-head", 1),
+        (f"#/matchup/{top[0]}/{top[1]}", "main .grid2 ul.players li", 6),   # three per team at least
+        (f"#/team/{top[0]}", "main ul.players li", 3),
     ]
+    t0, t1 = (json.loads((root / "teams" / f"{t}.json").read_text()) for t in top)
+    if t0.get("style"):                         # ESPN play-by-play may still be catching up
+        checks.append((f"#/team/{top[0]}", "main table.profile", 2))
+        if t1.get("style"):
+            checks.append((f"#/matchup/{top[0]}/{top[1]}", "main section .scroll table tbody tr", 12))
     bracket = json.loads((root / "bracket.json").read_text())
     checks.append(("#/bracket", "main table tbody tr", 64) if bracket else ("#/bracket", "main h1", 1))
     httpd, base = serve(root)

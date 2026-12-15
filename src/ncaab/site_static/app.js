@@ -337,6 +337,126 @@ const fmtRate = (x) => (x * 100).toFixed(1) + "%";
 const missingOf = (t) => t.rotation.filter((x) => x.note_status ? x.note_status !== "available" : x.status === "out" || x.status === "missed last");
 const isOut = (x) => x.note_status ? x.note_status === "out" : x.status === "out";
 
+// ---------- style (ESPN play-by-play) ----------
+const STYLE_KEYS = ["secs", "trans", "rim", "mid", "three", "corner"];
+const CLASH = 70;   // percentile gap between an offense's habit and what the defense allows
+const styleVal = (x) => x ? `${x.value.toFixed(1)}${x.unit === "%" ? "%" : " s"}` : "—";
+const pctBar = (x) => x ? [h("span", { class: "pnum" }, x.pctile),
+  h("span", { class: "pbar", role: "img", "aria-label": `${x.pctile}th percentile` }, h("span", { style: `width:${x.pctile}%` }))] : "";
+const STYLE_NOTE = "From ESPN play-by-play. Percentile 100 = the most in D1 (more is not better or worse). " +
+  "Not adjusted for opponents. Shooting percentages by zone are left out: in tests they were mostly noise.";
+
+function styleTable(st) {
+  return h("table", { class: "profile" },
+    h("thead", null, h("tr", null, h("th", { class: "l", scope: "col" }, "Share of shots / pace"),
+      h("th", { scope: "col" }, "Offense"), h("th", { class: "l", scope: "col" }, "Pct"),
+      h("th", { scope: "col" }, "Defense allows"), h("th", { class: "l", scope: "col" }, "Pct"))),
+    h("tbody", null, STYLE_KEYS.map((k) => {
+      const o = st.offense[k], d = st.defense[k], any = o || d;
+      return any ? h("tr", null, h("td", { class: "l" }, any.label, h("div", { class: "muted small" }, `D1 ${styleVal({ ...any, value: any.d1 })}`)),
+        h("td", null, styleVal(o)), h("td", { class: "l" }, pctBar(o)),
+        h("td", null, styleVal(d)), h("td", { class: "l" }, pctBar(d))) : "";
+    })));
+}
+
+// One side's offense against the other's defense, for each style number.
+function styleMatchup(O, D) {
+  if (!O.style || !D.style) return "";
+  const rows = STYLE_KEYS.filter((k) => O.style.offense[k] && D.style.defense[k]).map((k) => {
+    const o = O.style.offense[k], d = D.style.defense[k];
+    const clash = Math.abs(o.pctile - d.pctile) >= CLASH;
+    return h("tr", null, h("td", { class: "l" }, clash ? h("b", null, o.label) : o.label,
+        h("div", { class: "muted small" }, `D1 ${styleVal({ ...o, value: o.d1 })}${clash ? " · clash" : ""}`)),
+      h("td", null, styleVal(o), h("div", { class: "muted small" }, ord(o.pctile))),
+      h("td", null, styleVal(d), h("div", { class: "muted small" }, ord(d.pctile))));
+  });
+  return h("div", { class: "scroll" }, h("h3", null, `${O.team} offense vs ${D.team} defense`),
+    h("table", null, h("thead", null, h("tr", null, ["", `${O.team} does`, `${D.team} allows`]
+      .map((c, i) => h("th", { class: i === 0 ? "l" : "", scope: "col" }, c)))), h("tbody", null, rows)));
+}
+
+// ---------- players ----------
+const ord = (n) => n + (n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th");
+const one = (x) => (x == null ? "—" : x.toFixed(1));
+const statLine = (x) => [`${one(x.ppg)} pts`, `${one(x.rpg)} reb`, `${one(x.apg)} ast`,
+  x.fg3a >= 1 ? `${one(x.fg3m)}/${one(x.fg3a)} 3P` : ""].filter(Boolean).join(" · ") + ` · ${one(x.mpg)} min`;
+const standsOut = (x, min = 85) => x.specialties.filter((sp) => sp.pctile >= min).slice(0, 3)
+  .map((sp) => `${sp.label} (${ord(sp.pctile)} pct): ${sp.text}`);
+
+// Specialty -> the box-score stat that the opponent's allowed rate moves (players.PASS_THROUGH).
+const ANGLES = {
+  shooter: { stat: "fg3a", per: (x) => x.fg3a, unit: "three-point attempts", what: "three-point attempts per possession" },
+  line: { stat: "fta", per: (x) => x.fta, unit: "free-throw attempts", what: "free throws per possession" },
+  inside: { stat: "fg2a", per: (x) => x.fg2a, unit: "two-point attempts", what: "two-point attempts per possession" },
+  playmaker: { stat: "ast", per: (x) => x.apg, unit: "assists", what: "assists per possession" },
+  oreb: { stat: "oreb", per: (x) => x.orpg, unit: "offensive rebounds", what: "offensive rebounds (share of misses)" },
+  dreb: { stat: "dreb", per: (x) => x.drpg, unit: "defensive rebounds", what: "defensive rebounds (share of its own misses)" },
+  steals: { stat: "stl", per: (x) => x.spg, unit: "steals", what: "steals per possession" },
+  blocks: { stat: "blk", per: (x) => x.bpg, unit: "blocks", what: "blocks (share of its twos)" },
+};
+const rankText = (r, n) => r <= n / 2 ? (r === 1 ? "the most" : `the ${ord(r)}-most`)
+  : (r === n ? "the fewest" : `the ${ord(n - r + 1)}-fewest`);
+
+// Each specialty of a player against what this opponent gives up. tilt = expected change in that stat.
+function angles(x, opp, pace, M) {
+  if (!opp.allowed) return [];
+  return x.specialties.filter((sp) => ANGLES[sp.key] && sp.pctile >= 70).map((sp) => {
+    const a = ANGLES[sp.key], al = opp.allowed[a.stat];
+    const tilt = M.pass_through[a.stat] * (al.f - 1);
+    const usual = a.per(x);
+    return { sp, a, al, tilt, usual, expected: usual * pace * (1 + tilt), score: (sp.pctile / 100) * tilt };
+  });
+}
+const angleText = (g, opp, M) => `${g.tilt < 0 ? "Harder matchup. " : ""}${g.sp.label} (${ord(g.sp.pctile)} pct): ${g.sp.text}. ` +
+  `${opp.team} allows ${rankText(g.al.rank, M.n_teams)} ${g.a.what} in D1: about ${g.expected.toFixed(1)} ${g.a.unit} here.`;
+
+// The go-to player plus up to three whose strength meets something this opponent gives up.
+function playersToWatch(T, opp, poss, M) {
+  const pace = T.avg_poss ? poss / T.avg_poss : 1;
+  const ok = T.players.filter((x) => !isOut(T.rotation.find((r) => r.name === x.name) || {}));
+  const picks = [];
+  const add = (x, why) => { if (!picks.some((p) => p.x === x)) picks.push({ x, why }); };
+  if (ok[0]) {
+    const best = angles(ok[0], opp, pace, M).sort((u, v) => Math.abs(v.score) - Math.abs(u.score))[0];
+    add(ok[0], ["Go-to player: top Game Score on the team (a one-number box-score rating).",
+      best && Math.abs(best.tilt) >= 0.05 ? angleText(best, opp, M) : ""]);
+  }
+  const fits = ok.filter((x) => x.mpg >= 18)
+    .flatMap((x) => angles(x, opp, pace, M).filter((g) => g.tilt >= 0.08 && g.sp.pctile >= 80).map((g) => ({ x, g })))
+    .sort((u, v) => v.g.score - u.g.score);
+  for (const { x, g } of fits) { if (picks.length >= 3) break; add(x, [angleText(g, opp, M)]); }
+  for (const x of ok.filter((x) => x.mpg >= 18)) {           // fill to three with the next-best players
+    if (picks.length >= 3) break;
+    add(x, [standsOut(x)[0] || ""]);
+  }
+  const reg = ok.filter((x) => x.regression && !picks.some((p) => p.x === x) && x.mpg >= 20)
+    .sort((u, v) => Math.abs(v.regression.gap) - Math.abs(u.regression.gap))[0];
+  if (reg && picks.length < 4) add(reg, []);
+  return picks.map(({ x, why }) => ({ x, why: why.filter(Boolean),
+    pts: x.ppg * pace * (opp.adj_d / M.avg_eff), sd: x.pts_sd }));
+}
+
+function watchList(T, opp, poss, M) {
+  const list = playersToWatch(T, opp, poss, M);
+  if (!list.length) return h("p", { class: "muted" }, "No box scores yet.");
+  return h("ul", { class: "players" }, list.map(({ x, why, pts: e, sd }) => h("li", null,
+    h("div", null, h("b", null, x.name), h("span", { class: "muted" }, x.pos ? ` ${x.pos}` : ""),
+      h("span", { class: "proj" }, ` · about ${Math.round(e)} pts`,
+        sd ? h("span", { class: "muted" }, ` (usually ${Math.max(0, Math.round(e - sd))}–${Math.round(e + sd)})`) : "")),
+    h("div", { class: "muted small" }, statLine(x)),
+    why.map((w) => h("div", null, w)),
+    regLine(x))));
+}
+
+const regLine = (x) => x.regression ? h("div", null, h("b", null, x.regression.label + ": "), x.regression.text) : "";
+const LUCK_MIN = 2;   // points per game
+const luckLine = (T) => T.luck && Math.abs(T.luck.lucky_pts) >= LUCK_MIN ? h("p", null,
+  h("b", null, `${T.team} defense: opponents ${T.luck.lucky_pts > 0 ? "cold" : "hot"} from three. `),
+  `Opponents have shot ${pct(T.luck.opp_fg3_pct)} from three against ${T.team} (D1 average ${pct(T.luck.d1_fg3_pct)}). ` +
+  `In 2024–25 and 2025–26 this barely carried over from Nov–Dec to Jan–Mar (correlation 0.08), so most of the ` +
+  `${Math.abs(T.luck.lucky_pts).toFixed(1)} points a game it has ${T.luck.lucky_pts > 0 ? "saved" : "cost"} is likely to fade. ` +
+  `What a defense controls shows up in how many threes it allows: that share carried over at 0.49–0.60.`) : "";
+
 async function renderMatchup(aId, bId, venue) {
   const list = h("datalist", { id: "teamlist" }, DATA.teams.map((t) => h("option", { value: t.team })));
   const pick = (cur, label) => h("input", { type: "search", list: "teamlist", placeholder: label, "aria-label": label,
@@ -439,6 +559,18 @@ async function renderMatchup(aId, bId, venue) {
         h("span", { style: `width:${(L.prob * 100).toFixed(1)}%` })),
       adj ? h("p", null, `With players listed as out: `, h("b", null, `${line(adj).text} · ${pct(line(adj).prob)}`)) : ""),
     linesBlock,
+    h("section", null, h("h2", null, "Players to watch"),
+      h("p", { class: "sub" }, "Each team's go-to player, plus players whose strength meets something this opponent gives up. " +
+        "Points scale the player's average for this game's pace and the opponent's defense. " +
+        "Other expected numbers scale for what the opponent allows: in past games, 27–83% of that tilt showed up, depending on the stat."),
+      h("div", { class: "grid2" },
+        h("div", null, h("h3", null, A.team), watchList(A, B, p.poss, M)),
+        h("div", null, h("h3", null, B.team), watchList(B, A, p.poss, M))),
+      luckLine(A), luckLine(B)),
+    A.style && B.style ? h("section", null, h("h2", null, "Style matchup"),
+      h("p", { class: "sub" }, "How each offense likes to play against what the other defense usually allows. " +
+        "Bold rows marked clash have a 70+ point percentile gap: one side will have to give. This describes style, not who wins. " + STYLE_NOTE),
+      styleMatchup(A, B), styleMatchup(B, A)) : "",
     h("section", { class: "grid2" }, sideSummary(A), sideSummary(B)),
     h("section", { class: "scroll" }, h("h2", null, "Key battles"),
       h("p", { class: "sub" }, "Where one side's strength meets the other's weakness, or two strengths collide. " +
@@ -541,6 +673,21 @@ async function renderTeam(id) {
       h("td", null, x.gs), h("td", null, x.mpg.toFixed(1)), h("td", null, x.ppg.toFixed(1)), h("td", null, pct(x.minute_share)),
       h("td", null, x.last_played.slice(5)), h("td", { class: "l" }, statusEl(x.status)))))) : h("p", { class: "muted" }, "No box scores yet.");
 
+  const ready = (t.players || []).filter((x) => !isOut(t.rotation.find((r) => r.name === x.name) || {}));
+  const watch = ready.slice(0, 3);
+  const regress = ready.filter((x) => x.regression && !watch.includes(x)).sort((a, b) => b.mpg - a.mpg).slice(0, 4);
+  const playerItem = (x, extra) => h("li", null,
+    h("div", null, h("b", null, x.name), h("span", { class: "muted" }, x.pos ? ` ${x.pos}` : ""),
+      x.status ? [" ", statusEl(x.status)] : ""),
+    h("div", { class: "muted small" }, statLine(x)), extra);
+  const watchBlock = watch.length ? h("section", null, h("h2", null, "Players to watch"),
+    h("ul", { class: "players" }, watch.map((x) => playerItem(x, [standsOut(x)[0] ? h("div", null, standsOut(x)[0]) : "", regLine(x)])))) : "";
+  const regBlock = regress.length || luckLine(t) ? h("section", null, h("h2", null, "Regression watch"),
+    h("p", { class: "sub" }, "Three-point shooting far from last season's (60+ attempts last season). " +
+      "The best guess blends both seasons with the D1 average; in tests it beat assuming either season. " +
+      "Early samples are small: any one player can keep a hot start or stay cold."),
+    luckLine(t), regress.length ? h("ul", { class: "players" }, regress.map((x) => playerItem(x, regLine(x)))) : "") : "";
+
   const upcoming = t.upcoming.length ? h("table", null, h("tbody", null, t.upcoming.map((g) => {
     const home = g.home_id === t.id, p = g.projection;
     const oppId = home ? g.away_id : g.home_id, opp = home ? g.away_team : g.home_team, oppRank = home ? g.away_rank : g.home_rank;
@@ -580,6 +727,9 @@ async function renderTeam(id) {
           h("p", { class: "sub" }, "D1 percentile, adjusted for opponents: 100 is best (for defense, best at stopping it). " +
             "The rate is the plain season number."),
           summary, h("div", { class: "scroll" }, profileTable)),
+        t.style ? h("section", null, h("h2", null, "Shot profile and pace"),
+          h("p", { class: "sub" }, `${t.style.games} games. ` + STYLE_NOTE), h("div", { class: "scroll" }, styleTable(t.style))) : "",
+        watchBlock, regBlock,
         h("section", { class: "scroll" }, h("h2", null, "Rotation"), rot)),
       h("aside", null,
         h("section", null, h("h2", null, "Rating by week"), trendBox,

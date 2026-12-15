@@ -27,7 +27,7 @@ A public dashboard on GitHub Pages, rebuilt twice a day and on every push to `ma
 Each run does this:
 
 1. Runs the tests, then restores the database from the Actions cache.
-2. `uv run ncaab daily`: fetches games, player box scores and betting lines since the last stored game (2-day overlap), refits the ratings, and refreshes the schedule when it is over 3 days old. About 3 API calls a run, plus 5 for a schedule refresh (and 6 once for last season's lines). On the first run (empty cache) it also loads last season: about 45 calls.
+2. `uv run ncaab daily`: fetches games, player box scores and betting lines since the last stored game (2-day overlap), refits the ratings, and refreshes the schedule when it is over 3 days old. About 3 API calls a run, plus 5 for a schedule refresh (and, once, 6 for last season's lines and 24 for its box scores). On the first run (empty cache) it also loads last season: about 45 calls.
 3. Saves the database back to the cache.
 4. `uv run ncaab site --out site`: builds the static site (no API calls). A bad row in `injuries.csv` or `brackets/<season>.csv` stops the run here.
 5. `scripts/smoke_site.py`: loads every page in headless Chromium at desktop and phone widths. A JavaScript error, an empty page, or a page wider than a phone screen stops the run.
@@ -227,6 +227,41 @@ Settings were tuned on 2023–24 only, then scored once on 2025–26 (10,739 gam
 - Φ(margin / 10.7) had the best log loss on 2023–24. On 2025–26 its calibration bins were within 0.9 points of the actual win rates (stats model at 11.4: within 2.1).
 - `ncaab daily` fetches last season's lines once (about 6 API calls), then this season's since the last stored game (about 1 call a run). Without stored lines the site falls back to the stats model alone.
 
+## Shot profile and pace (ESPN play-by-play)
+
+`src/ncaab/pbp.py` reads ESPN's public play-by-play (no key, no CBBD calls) and keeps per-team counts for each game. Team pages show a **shot profile and pace** table; the matchup page shows a **style matchup** (each offense's habits against what the other defense allows, with 70+ point percentile gaps marked "clash").
+
+| Shown | Reliability* | Left out (mostly noise) | Reliability* |
+|---|---|---|---|
+| Mid-range share of shots | 0.89 | Rim FG%, made or allowed | 0.42–0.45 |
+| Seconds to first shot or turnover (pace) | 0.80 offense, 0.63 defense | Transition FG% | 0.22 |
+| Three-point share | 0.78 | Mid-range FG% | 0.20 |
+| Rim share | 0.65 offense, 0.54 defense | Putbacks per offensive rebound | 0.28 |
+| Corner share of threes | 0.64 offense, 0.67 defense | | |
+| Transition share (shot within 10 s of a steal or defensive rebound) | 0.61 offense, 0.60 defense | | |
+
+\* Split-half reliability on 2,113 games of 2026–27, 367 teams (1 = pure team trait, 0 = noise). Details in [docs/pbp_study.md](docs/pbp_study.md). Not adjusted for opponents. Zone vs man defense is not in any free data.
+
+`ncaab daily` fetches ESPN games since the last stored day, 4 requests at a time, for at most 15 minutes a run; a first run catches up over a few runs.
+
+## Players to watch and regression
+
+Team pages show three **players to watch** (best average Game Score, with their top skill) and a **regression watch**. The matchup page picks players for each side: the go-to player, then players whose strength meets something the opponent gives up (for example a shooter against a team that allows many threes), filled to three by Game Score, plus one regression candidate. Skills are ranked per 40 minutes against D1 rotation players.
+
+Walk-forward tests on 2024–25 to 2026–27 box scores:
+
+| Finding | Result | Used for |
+|---|---|---|
+| Player stats move with what the opponent allows | Share of the tilt that shows up: defensive rebounds 0.83, two-point attempts 0.68, assists 0.67, three-point attempts 0.62, free throws 0.57, offensive rebounds 0.40, steals 0.40, blocks 0.27 (each ± 0.04–0.11) | Expected numbers on the matchup page |
+| Cold starters from three (7+ points below last season, 60+ attempts) | 25.7% in Nov → 37.1% in Dec; last season 38.1% (121 players). Kept 12% of the drop on average | "Cold start" |
+| Hot starters from three (7+ points above last season, 38%+ now) | 45.3% in Nov → 35.5% in Dec; last season 32.7% (123 players). Kept 16% of the gain on average | "Hot start" |
+| Best guess from here: both seasons pooled with 300 league-average attempts | December error 0.117, vs 0.123 for last season alone and 0.141 for this season alone. Pure binomial noise is 0.110, so single-player outcomes stay uncertain | "Best guess" on each flag |
+| Hot starters whose FT% also rose 5+ points | 37.8% in Dec vs 33.8% for other hot starters (48 vs 63 players, about 1.7 standard errors): suggestive, not proven | Noted on the flag; not in the best guess |
+| Opponents' 3P% against a team, Nov–Dec → Jan–Mar | Correlation 0.08–0.09 (a team's own 3P%: 0.25–0.29; share of opponent shots that are threes: 0.49–0.60) | Team defense "opponents cold / hot from three", shown at 2+ points a game |
+| Points: shot type vs the opponent's defense | No gain over pace and defense alone | Not used |
+
+Not in the data: zone vs man defense, charges, deflections. "Allows many threes" is a share of attempts, not a scheme.
+
 ## Preseason priors
 
 Each team starts the season at 80% of its rating from the end of last season, relative to the D1 average. This season's games then pull the team away from that starting point. The pull toward the start is fixed, worth about 4 games of possessions, so its share of the rating fades as games pile up. Teams with no D1 games last season start at average. Tempo works the same way.
@@ -255,11 +290,12 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 | `src/ncaab/backtest.py` | Tournament backtest, regular-season holdout, tuning |
 | `src/ncaab/lines.py`, `market.py` | Past betting lines; the model tested against them |
 | `src/ncaab/odds.py` | Current Pinnacle lines for the dashboard |
+| `src/ncaab/pbp.py` | ESPN play-by-play: shot locations, pace, transition per team |
 | `src/ncaab/lineratings.py` | Ratings fitted to closing lines; the 50/50 projection blend |
 | `src/ncaab/bracket.py` | Bracket files, past-bracket rebuild, Monte Carlo simulation |
 | `src/ncaab/profile.py` | Opponent-adjusted stats, team profiles, head-to-head data |
 | `src/ncaab/schedule.py` | Upcoming games: refresh, next meeting, venue |
-| `src/ncaab/players.py` | Player box scores and availability flags |
+| `src/ncaab/players.py` | Player box scores, availability flags, player cards and what each team allows |
 | `src/ncaab/espn.py` | ESPN's unofficial injury feed (fails soft) |
 | `src/ncaab/site.py`, `site_static/` | Static dashboard builder and its front end |
 | `.github/workflows/daily.yml` | Twice-daily update and GitHub Pages deploy |

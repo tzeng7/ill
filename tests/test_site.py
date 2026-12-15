@@ -8,7 +8,7 @@ import pytest
 
 from ncaab import db, matchup, players, ratings, site
 
-from .test_players import season as box_scores
+from .test_players import last_season_box, season as box_scores
 from .test_ratings import K, synthetic_rows
 
 NOW = datetime(2027, 3, 3, 12)     # synthetic games run Nov 3 - Mar 2
@@ -152,3 +152,34 @@ def test_assets_are_versioned_by_content(con, tmp_path):
         v = hashlib.sha256((out / name).read_bytes()).hexdigest()[:10]
         assert f"{name}?v={v}" in page
     assert 'src="app.js"' not in page and 'href="style.css"' not in page
+
+
+def test_team_pages_carry_player_cards_and_allowed_rates(con, tmp_path):
+    out, _, strict = build(con, tmp_path)
+    t = strict(out / "teams" / "1.json")
+    names = [p["name"] for p in t["players"]]
+    assert "Steady" in names
+    assert "Bench" not in names and "Newcomer" not in names       # 6 minutes a game; 2 games
+    for p in t["players"]:
+        pcts = [s["pctile"] for s in p["specialties"]]
+        assert pcts == sorted(pcts, reverse=True) and all(0 <= x <= 100 for x in pcts)
+        assert p["regression"] is None                             # no last season
+    assert set(t["allowed"]) == set(players.ALLOWED)
+    assert all(v["f"] > 0 and 1 <= v["rank"] <= K for v in t["allowed"].values())
+    m = strict(out / "data.json")["model"]
+    assert m["pass_through"] == players.PASS_THROUGH and m["n_teams"] == K
+
+
+def test_slow_start_shooter_is_due_to_heat_up(con, tmp_path):
+    players.store(con, [last_season_box(8000 + i, i + 1).to_dict() for i in range(5)])   # 45% on 100 attempts
+    out, _, strict = build(con, tmp_path)
+    cards = {p["name"]: p for p in strict(out / "teams" / "1.json")["players"]}
+    steady = cards["Steady"]                                       # 2 of 6 a game this season
+    assert steady["prev_fg3_pct"] == 0.45 and steady["fg3_pct"] == pytest.approx(0.333, abs=1e-3)
+    assert steady["fg3_pct_blend"] == pytest.approx((12 + 45) / (36 + 100), abs=1e-3)
+    assert steady["regression"]["dir"] == "up" and steady["regression"]["label"] == "Cold start"
+    assert steady["prev_fg3_pct"] > steady["regression"]["est"] > steady["fg3_pct"]           # between the seasons
+    assert cards["Cut"]["regression"] is None                     # no last season
+    luck = strict(out / "teams" / "1.json")["luck"]
+    assert set(luck) == {"opp_fg3_pct", "d1_fg3_pct", "games", "lucky_pts"}
+    assert (luck["lucky_pts"] > 0) == (luck["opp_fg3_pct"] < luck["d1_fg3_pct"])

@@ -24,7 +24,7 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
-from . import espn, ingest, lineratings, notes, odds, players, profile, ratings, schedule
+from . import espn, ingest, lineratings, notes, odds, pbp, players, profile, ratings, schedule
 from .matchup import MARGIN_SD, Side, latest_as_of, predict
 
 POWER_CONFS = ["ACC", "Big Ten", "Big 12", "SEC", "Big East"]
@@ -251,6 +251,10 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
         injuries = espn.fetch()
     table, mus = profile.adjusted(con, season, as_of)
     lf = lineratings.fit(con, season, as_of)       # None until betting lines are stored
+    card_by = players.cards(con, season, as_of)
+    allow_by = players.allowed(con, season, as_of)
+    luck_by = players.team_luck(con, season, as_of)
+    style_by = pbp.team_style(con, season, as_of)
     note_rows = notes.load(notes_path, con, season, as_of, now.date()) if notes_path else []
     note_by = {(n["team_id"], n["key"]): n for n in note_rows}
     rot_names = {(t, notes._norm(n)): n for t, n in zip(rot["team_id"], rot["name"])}
@@ -315,7 +319,8 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
                   "margin_sd": MARGIN_SD, "mus": {k: round(float(v), 5) for k, v in mus.items()},
                   "absence_k": ABSENCE_K,
                   "line_hca": None if lf is None else round(lf.hca, 3), "line_weight": lineratings.WEIGHT,
-                  "blend_sd": lineratings.BLEND_SD, "line_games": 0 if lf is None else lf.n_games},
+                  "blend_sd": lineratings.BLEND_SD, "line_games": 0 if lf is None else lf.n_games,
+                  "pass_through": players.PASS_THROUGH, "n_teams": len(allow_by)},
         "teams": teams, "games": games,
         "availability": av.drop(columns=["conference"]).to_dict("records"),
         "espn_injuries": injuries,          # None = feed unreachable, [] = feed lists nobody
@@ -335,6 +340,8 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
     _write(out / "bracket.json", bk)
 
     hist_by = {k: g.sort_values("as_of") for k, g in hist.groupby("team_id")}
+    avg_poss = dict(con.execute("SELECT team_id, avg(poss) FROM d1_team_games WHERE season = ? "
+                                "AND start_date::DATE <= ? GROUP BY 1", [season, as_of]).fetchall())
     rot_by = {k: g.sort_values("mpg", ascending=False) for k, g in rot.groupby("team_id")}
     avail_by = {k: g for k, g in avail.groupby("team_id")}
     for r in teams:
@@ -365,11 +372,16 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
                         "site": "N" if g.neutral_site else ("H" if g.is_home else "A"),
                         "pts": g.pts, "opp_pts": g.opp_pts})
         h = hist_by.get(tid)
+        cards = [{**k, "status": status.get(k["athlete_id"]),
+                  **({"note_status": nt["status"], "note": nt["note"]}
+                     if (nt := note_by.get((tid, notes._norm(k["name"])))) else {})}
+                 for k in card_by.get(tid, [])]
         _write(out / "teams" / f"{tid}.json", {
             **r, "profile": prof,
             "history": [] if h is None else h[["as_of", "rank", "adj_em"]].round(2).to_dict("records"),
             "upcoming": _games(con, season, rt, fit, now, 200, team_id=tid, limit=6, odds_by=odds_by, lf=lf),
-            "results": res, "rotation": roster,
+            "results": res, "rotation": roster, "players": cards, "allowed": allow_by.get(tid), "luck": luck_by.get(tid), "style": style_by.get(tid),
+            "avg_poss": None if tid not in avg_poss else round(float(avg_poss[tid]), 2),
         })
     return {"teams": len(teams), "games": len(games), "flags": len(avail),
             "espn": None if injuries is None else len(injuries), "notes": len(note_rows),

@@ -217,6 +217,20 @@ def cmd_daily(args) -> None:
         n = players.fetch(source(), con, start, end)
         print(f"players {start} -> {end}: {n} rows")
 
+    # 3a. Last season's box scores once, for the player pages (last season's line and
+    #     three-point shooting). Optional: a failure leaves those notes out.
+    try:
+        if con.execute("SELECT count(*) FROM player_games WHERE season = ?", [prev]).fetchall()[0][0] == 0:
+            p0, p1 = ingest.season_window(prev)
+            _check_budget(con, players.planned_calls(p0, p1), args.force)
+            n = players.fetch(source(), con, p0, p1)
+            print(f"players season {prev}: {n} rows")
+    except SystemExit:
+        raise
+    except Exception as e:
+        print(f"warning: last season's box scores not loaded ({type(e).__name__}); player pages skip last season",
+              file=sys.stderr)
+
     # 3b. Betting lines for the line-fitted ratings: last season once (the starting
     #     point), then this season since the last stored game with a line. Optional:
     #     a failure leaves the site on the stats model alone.
@@ -242,6 +256,17 @@ def cmd_daily(args) -> None:
     except Exception as e:
         print(f"warning: betting lines not updated ({type(e).__name__}); projections use the stats model alone "
               "where line ratings are missing", file=sys.stderr)
+
+    # 3c. ESPN play-by-play (shot locations, pace, transition). No CBBD calls. Optional:
+    #     a failure leaves the style numbers as they were.
+    from ncaab import pbp
+    try:
+        start = pbp.catch_up_from(con, season, s_start)
+        if start <= end:
+            n, days = pbp.refresh(con, season, start, min(end, today))
+            print(f"play-by-play {start} -> {min(end, today)}: {n} games from ESPN ({days} days scanned)")
+    except Exception as e:
+        print(f"warning: play-by-play not updated ({type(e).__name__}); style numbers unchanged", file=sys.stderr)
 
     # 4. Ratings with today's data, and the schedule if it is stale.
     if con.execute("SELECT count(*) FROM team_games WHERE season = ?", [season]).fetchall()[0][0] == 0:

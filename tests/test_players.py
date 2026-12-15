@@ -42,6 +42,16 @@ def season():
             for g in range(1, 7)]
 
 
+def last_season_box(gid, day):
+    """Team 1's 2025-26 game where Steady (athlete 10) goes 9 of 20 from three."""
+    d = copy.deepcopy(TEMPLATE)
+    d.update(gameId=gid, teamId=1, team="T1", season=2026, startDate=f"2026-02-{day:02d}T00:00:00+00:00")
+    p = copy.deepcopy(d["players"][0])
+    p.update(athleteId=10, name="Steady", minutes=30, threePointFieldGoals={"made": 9, "attempted": 20, "pct": 45.0})
+    d["players"] = [p]
+    return cbbd.GameBoxScorePlayers.from_dict(d)
+
+
 class FakeApi:
     def __init__(self, boxes):
         self.boxes, self.calls = boxes, 0

@@ -249,3 +249,25 @@ CREATE TABLE IF NOT EXISTS odds_fetches (
     ok          BOOLEAN NOT NULL,
     n_games     INTEGER
 );
+
+-- ESPN play-by-play, reduced to per-team counts per game (no CBBD calls).
+-- One row per game seen, so a game with no plays is not fetched again.
+CREATE TABLE IF NOT EXISTS pbp_games (
+    espn_game_id VARCHAR PRIMARY KEY,
+    season       INTEGER NOT NULL,
+    game_date    DATE NOT NULL,             -- ESPN's date (US Eastern)
+    n_plays      INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pbp_team_games (
+    espn_game_id VARCHAR NOT NULL,
+    espn_team_id VARCHAR NOT NULL,
+    season       INTEGER NOT NULL,
+    game_date    DATE NOT NULL,
+    team_name    VARCHAR NOT NULL,          -- ESPN "location", e.g. "Houston"
+    opp_espn_id  VARCHAR NOT NULL,
+    fga DOUBLE, fga_xy DOUBLE, fgm DOUBLE,
+    rim_a DOUBLE, short_a DOUBLE, mid_a DOUBLE, corner3_a DOUBLE, above3_a DOUBLE,
+    trans_a DOUBLE, trans_m DOUBLE, oreb DOUBLE, putback_a DOUBLE, tov DOUBLE, press_tov DOUBLE,
+    first_action_n DOUBLE, first_action_sec DOUBLE,
+    PRIMARY KEY (espn_game_id, espn_team_id)
+);

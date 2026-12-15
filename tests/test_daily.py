@@ -39,7 +39,7 @@ def team_rows():
 class FakeSource(test_ingest.FakeApi):
     def __init__(self):
         super().__init__(team_rows())
-        self.boxes = test_players.season()
+        self.boxes = test_players.season() + [test_players.last_season_box(8000, 1)]
         self.sched = [test_schedule.game(10, "2026-12-21T00:30:00Z", 2, 1, neutral=True)]
 
     def get_game_players(self, lo, hi):
@@ -64,13 +64,15 @@ def test_bootstrap_then_incremental(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("NCAAB_DB", str(path))
     monkeypatch.setattr(cli, "date", FixedDate)
     monkeypatch.setattr(cli, "_source", FakeSource)
+    from ncaab import pbp
+    monkeypatch.setattr(pbp, "_get", lambda path: {"events": []})    # no ESPN in tests
 
     cli.main(["daily", "--season", "2027"])
     con = db.connect(path)
     seasons = dict(con.execute("SELECT season, count(*) FROM team_games GROUP BY 1").fetchall())
     assert seasons == {2026: 24, 2027: 24}
     assert {r[0] for r in con.execute("SELECT season FROM rating_fits").fetchall()} == {2026, 2027}
-    assert con.execute("SELECT count(*) FROM player_games").fetchall()[0][0] > 0
+    assert dict(con.execute("SELECT season, count(*) > 0 FROM player_games GROUP BY 1").fetchall()) == {2026: True, 2027: True}
     assert con.execute("SELECT count(*) FROM schedule").fetchall()[0][0] == 1
     assert dict(con.execute("SELECT season, count(*) FROM lines GROUP BY 1").fetchall()) == {2026: 12, 2027: 12}
     first = calls(con)
