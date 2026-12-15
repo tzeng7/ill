@@ -1,7 +1,8 @@
 # Update the data and publish the dashboard to GitHub Pages.
 #
 # Runs on every push to main, and twice a day: early morning ET (after late West Coast games are final) and mid-afternoon
-# ET (before the evening tip-offs). Each run costs about 2 API calls, plus about 5 when the
+# ET (before the evening tip-offs), at minute 17: GitHub may delay or drop scheduled runs at the
+# top of the hour. Each run costs about 2 API calls, plus about 5 when the
 # stored schedule is over 3 days old. The first run (no cached database) loads last season
 # and this season from scratch: about 45 calls.
 #
@@ -12,8 +13,8 @@ on:
   push:
     branches: [main]         # code changes and injuries.csv edits publish right away
   schedule:
-    - cron: "0 11 * * *"     # 6 AM ET (7 AM during daylight time)
-    - cron: "0 20 * * *"     # 3 PM ET (4 PM during daylight time)
+    - cron: "17 11 * * *"    # 6:17 AM ET (7:17 AM during daylight time)
+    - cron: "17 20 * * *"    # 3:17 PM ET (4:17 PM during daylight time)
   workflow_dispatch:
 
 permissions:
