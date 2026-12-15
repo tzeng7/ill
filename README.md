@@ -169,6 +169,8 @@ Every champion was in the model's top 8 title chances, and 4 of 5 were in its to
 ```
 uv run ncaab backtest           # every NCAA tournament game, 2022-2026
 uv run ncaab backtest --tune    # grid-search --ridge, --prior, and --half-life
+uv run ncaab backtest --to-date # this season so far: each game day predicted from the days before it
+uv run ncaab backtest --women   # add to any of the above for women's games (data/ncaaw.duckdb)
 ```
 
 `backtest` fits ratings on games through the day before the First Four, then predicts every NCAA tournament game. It prints accuracy, Brier score, log loss, margin error, a calibration table, and the biggest upsets.

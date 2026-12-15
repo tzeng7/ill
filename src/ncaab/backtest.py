@@ -12,6 +12,10 @@ Two evaluations, kept apart on purpose:
    and predict the games of the next 14 days. Thousands of games, so settings
    (ridge strength, recency half-life) are chosen here, then checked on (1).
 
+3. Season to date (`season_to_date`): refit before every game day and predict
+   that day's games, the way the dashboard does. This checks the current
+   season while it is in progress. It is a check, not a tuning target.
+
 Every prediction uses only games on or before the cutoff date. Earlier seasons
 can still inform the home-court prior (ratings.past_hca), which is allowed:
 those seasons are complete before the predicted games start.
@@ -182,6 +186,38 @@ def holdout(con: duckdb.DuckDBPyConnection, seasons: list[int], lam: float | Non
                 p = predict_games(f, g, margin_sd)
                 p["cutoff"] = cutoff
                 out.append(p)
+    return pd.concat(out, ignore_index=True)
+
+
+def season_to_date(con: duckdb.DuckDBPyConnection, season: int, start: date | None = None,
+                   end: date | None = None, lam: float | None = None,
+                   half_life_days: float | None = None, margin_sd: float = MARGIN_SD,
+                   prior_regress: float | None = None) -> pd.DataFrame:
+    """Predict each game day's games from ratings fit on the days before it.
+
+    Days are UTC dates, as in `ratings.load_games`. `start` defaults to 14 days
+    after the season's first game (earlier fits rest almost entirely on the
+    preseason prior); `end` defaults to the last stored game.
+    """
+    if prior_regress is None:
+        prior_regress = ratings.PRIOR_REGRESS
+    games = con.execute("SELECT * FROM d1_team_games WHERE season = ? AND team_id < opponent_id",
+                        [season]).df()
+    if games.empty:
+        raise ValueError(f"no D1 games stored for season {season}")
+    days = games["start_date"].dt.date
+    start = start or days.min() + timedelta(days=14)
+    end = end or days.max()
+    prior = ratings.preseason_prior(con, season) if prior_regress else None
+    out = []
+    for d in sorted(set(days[(days >= start) & (days <= end)])):
+        if not (days < d).any():
+            continue                                  # nothing to fit on yet
+        f = ratings.fit(con, season, as_of=d - timedelta(days=1), lam=lam,
+                        half_life_days=half_life_days, prior_regress=prior_regress, prior=prior)
+        out.append(predict_games(f, games[days == d], margin_sd))
+    if not out:
+        raise ValueError(f"no games to predict for season {season} between {start} and {end}")
     return pd.concat(out, ignore_index=True)
 
 

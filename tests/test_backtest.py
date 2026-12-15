@@ -101,3 +101,41 @@ def test_calibration_table_folds_to_favorite():
     lo = bt.calibration_table(p).iloc[0]
     assert lo["games"] == 2 and lo["actual"] == pytest.approx(0.5)
     assert len(t) == 2
+
+
+def test_season_to_date_never_sees_the_day_it_predicts(con, monkeypatch):
+    # The +100 NCAA results start on Mar 16. Predicting Mar 16 must use only
+    # games before it, so it equals the noiseless truth.
+    monkeypatch.setattr(ratings, "TEMPO_LAMBDA", 1e-6)
+    d = FIRST_NCAA.date()
+    p = bt.season_to_date(con, 2027, start=d, end=d, lam=1e-6, prior_regress=0)
+    assert len(p) == 1 and p["date"].iloc[0] == d
+    row = p.iloc[0]
+    a, b = PAIRS[0]
+    poss = MU_T + TRUE_T[a] + TRUE_T[b]
+    true_margin = (TRUE_O[a] + TRUE_D[b] - TRUE_O[b] - TRUE_D[a]) * poss / 100
+    assert row.pred_margin == pytest.approx(true_margin, abs=1e-3)
+    assert row.margin == 100
+
+
+def test_season_to_date_defaults_and_one_row_per_game(con):
+    p = bt.season_to_date(con, 2027, prior_regress=0)
+    first = con.execute("SELECT min(start_date::DATE) FROM d1_team_games WHERE season = 2027").fetchall()[0][0]
+    n = con.execute("SELECT count(DISTINCT game_id) FROM d1_team_games WHERE season = 2027 "
+                    "AND start_date::DATE >= ?", [first + pd.Timedelta(days=14)]).fetchall()[0][0]
+    assert len(p) == n == p["game_id"].nunique()
+    assert min(p["date"]) >= first + pd.Timedelta(days=14)
+    with pytest.raises(ValueError):
+        bt.season_to_date(con, 2026)                     # nothing stored
+
+
+def test_backtest_cli_women_to_date(con, tmp_path, monkeypatch, capsys):
+    from ncaab import cli, women
+    monkeypatch.setattr(women, "DB_PATH", tmp_path / "b.duckdb")   # the fixture's database
+    con.close()
+    cli.main(["backtest", "--women", "--to-date", "--season", "2027", "--prior", "0"])
+    out = capsys.readouterr().out
+    assert out.startswith("women, season 2027 to date") and "sd 11.8" in out and "all" in out
+    cli.main(["backtest", "--women", "--first", "2025", "--last", "2027", "--prior", "0"])
+    out = capsys.readouterr().out
+    assert "seasons 2025, 2026 not stored; skipped" in out and "women, NCAA tournament" in out

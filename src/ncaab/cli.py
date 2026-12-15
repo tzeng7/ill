@@ -439,40 +439,76 @@ def cmd_profile(args) -> None:
 
 
 def cmd_backtest(args) -> None:
-    from ncaab import backtest as bt, ratings
-    con = db.connect()
+    from ncaab import backtest as bt, ratings, women
+    import pandas as pd
+    con = db.connect(women.DB_PATH if args.women else None)
+    league = "women" if args.women else "men"
+    sd = args.sd if args.sd is not None else (women.MARGIN_SD if args.women else bt.MARGIN_SD)
     lam = args.ridge
     prior = ratings.PRIOR_REGRESS if args.prior is None else args.prior
-    seasons = list(range(args.first, args.last + 1))
     f2 = lambda x: f"{x:.3f}"
+    if args.to_date:
+        season = args.season or current_season()
+        try:
+            p = bt.season_to_date(con, season, start=args.start, end=args.end, lam=lam,
+                                  half_life_days=args.half_life, margin_sd=sd, prior_regress=prior)
+        except ValueError as e:
+            con.close()
+            raise SystemExit(str(e))
+        print(f"{league}, season {season} to date: each game day predicted from ratings fit on the "
+              f"days before it ({p['date'].min()} to {p['date'].max()}, sd {sd:g})")
+        p["month"] = pd.to_datetime(p["date"]).dt.strftime("%Y-%m")
+        rows = [{"month": m, **bt.score(g).__dict__} for m, g in p.groupby("month")]
+        rows.append({"month": "all", **bt.score(p).__dict__})
+        print(pd.DataFrame(rows).to_string(index=False, float_format=f2))
+        _print_backtest_details(bt, p, args.upsets)
+        con.close()
+        return
+    stored = {r[0] for r in con.execute("SELECT DISTINCT season FROM team_games").fetchall()}
+    wanted = list(range(args.first, args.last + 1))
+    seasons = [s for s in wanted if s in stored]
+    if len(seasons) < len(wanted):
+        print(f"{league}: seasons {', '.join(str(s) for s in wanted if s not in stored)} not stored; skipped")
+    if not seasons:
+        con.close()
+        raise SystemExit(f"no {league} seasons stored between {args.first} and {args.last}")
     if args.tune:
         print(f"regular-season holdout, {len(seasons)} seasons: fit at "
               f"{', '.join(f'{m}/{d}' for m, d in bt.EARLY_CUTOFFS + bt.HOLDOUT_CUTOFFS)}, "
               f"predict the next {bt.HOLDOUT_DAYS} days (sorted by margin RMSE)")
         t = bt.tune(con, seasons, args.ridges, [None if h == 0 else h for h in args.half_lives],
-                    args.priors, margin_sd=args.sd)
+                    args.priors, margin_sd=sd)
         print(t.to_string(index=False, float_format=f2))
         con.close()
         return
-    p = bt.tournament(con, seasons, lam=lam, half_life_days=args.half_life,
-                      margin_sd=args.sd, prior_regress=prior)
-    print(f"NCAA tournament, ratings frozen the day before the First Four "
-          f"(ridge {lam or 'auto'}, prior {prior:g}, half-life {args.half_life or 'off'}, sd {args.sd:g})")
+    try:
+        p = bt.tournament(con, seasons, lam=lam, half_life_days=args.half_life,
+                          margin_sd=sd, prior_regress=prior)
+    except ValueError as e:
+        con.close()
+        raise SystemExit(str(e))
+    print(f"{league}, NCAA tournament, ratings frozen the day before the First Four "
+          f"(ridge {lam or 'auto'}, prior {prior:g}, half-life {args.half_life or 'off'}, sd {sd:g})")
     rows = [{"season": s, **bt.score(g).__dict__} for s, g in p.groupby("season")]
     rows.append({"season": "all", **bt.score(p).__dict__})
-    import pandas as pd
     print(pd.DataFrame(rows).to_string(index=False, float_format=f2))
+    _print_backtest_details(bt, p, args.upsets)
+    con.close()
+
+
+def _print_backtest_details(bt, p, upsets: int) -> None:
+    """Calibration table and the biggest upsets, after the score table."""
+    f2 = lambda x: f"{x:.3f}"
     print("\nfavorite's predicted win chance vs how often favorites won:")
     print(bt.calibration_table(p).to_string(index=False, float_format=f2))
-    p["fav_p"] = p["p_win"].where(p["p_win"] >= 0.5, 1 - p["p_win"])
-    up = p[(p["pred_margin"] > 0) != (p["margin"] > 0)].nlargest(args.upsets, "fav_p")
+    p = p.assign(fav_p=p["p_win"].where(p["p_win"] >= 0.5, 1 - p["p_win"]))
+    up = p[(p["pred_margin"] > 0) != (p["margin"] > 0)].nlargest(upsets, "fav_p")
     if len(up):
         print(f"\nbiggest upsets (favorite's predicted win chance):")
         for r in up.itertuples():
             fav, dog = (r.team, r.opponent) if r.pred_margin > 0 else (r.opponent, r.team)
-            print(f"  {r.season}  {dog} beat {fav}  ({r.fav_p:.0%}, predicted by "
+            print(f"  {r.date}  {dog} beat {fav}  ({r.fav_p:.0%}, predicted by "
                   f"{abs(r.pred_margin):.1f}, lost by {abs(r.margin):.0f})")
-    con.close()
 
 
 def _print_advancement(adv, top: int, actual=None) -> None:
@@ -688,13 +724,21 @@ def main(argv: list[str] | None = None) -> None:
     sc.set_defaults(fn=cmd_schedule)
     m.set_defaults(fn=cmd_matchup)
 
-    t = sub.add_parser("backtest", help="score frozen ratings on past NCAA tournaments")
+    t = sub.add_parser("backtest", help="score frozen ratings on past NCAA tournaments, or this season to date")
     t.add_argument("--first", type=int, default=2022)
     t.add_argument("--last", type=int, default=current_season() - 1)
     t.add_argument("--ridge", type=float, default=None, help="default 300")
     t.add_argument("--prior", type=float, default=None, help="default 0.8; 0 = off")
     t.add_argument("--half-life", type=float, default=None)
-    t.add_argument("--sd", type=float, default=11.4)
+    t.add_argument("--sd", type=float, default=None, help="win-probability spread; default 11.4 (men), 11.8 (women)")
+    t.add_argument("--women", action="store_true", help="women's games instead (data/ncaaw.duckdb)")
+    t.add_argument("--to-date", action="store_true",
+                   help="this season so far: refit before each game day, predict that day's games")
+    t.add_argument("--season", type=int, default=None, help="with --to-date; default the current season")
+    t.add_argument("--start", type=date.fromisoformat, default=None,
+                   help="with --to-date: first day to predict (default 14 days after the first game)")
+    t.add_argument("--end", type=date.fromisoformat, default=None,
+                   help="with --to-date: last day to predict (default the last stored game)")
     t.add_argument("--upsets", type=int, default=8, help="how many upsets to list")
     t.add_argument("--tune", action="store_true",
                    help="grid-search ridge and half-life on regular-season games instead")
