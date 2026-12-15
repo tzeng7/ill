@@ -9,7 +9,7 @@ Turn the `ncaab` data into a scouting report a fan can act on: what each team is
 
 ## 1. Get the data
 
-Run from the project root (`/Users/ktzeng/Projects/ncaab`):
+Run from the project root (the folder with `pyproject.toml`):
 
 | Request | Command |
 |---|---|

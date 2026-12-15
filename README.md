@@ -67,10 +67,10 @@ Illinois,Andrej Stojakovic,questionable,hamstring,2026-12-21
 `uv run ncaab update` re-pulls the last 3 days. Each run costs one API call.
 Games that are still unfinished are skipped. The next run picks them up.
 
-To run the update every morning at 7:00, add this line with `crontab -e`:
+To run the update every morning at 7:00, add this line with `crontab -e` (use your own path to the project; `which uv` gives the uv path):
 
 ```
-0 7 * * * cd /Users/ktzeng/Projects/ncaab && /Users/ktzeng/.local/bin/uv run ncaab update >> data/update.log 2>&1
+0 7 * * * cd /path/to/ncaab && $HOME/.local/bin/uv run ncaab update >> data/update.log 2>&1
 ```
 
 ## Ratings
