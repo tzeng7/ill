@@ -23,6 +23,10 @@ a:hover { text-decoration: underline; }
 .top { display: flex; align-items: center; gap: 24px; padding: 12px 24px; background: var(--surface);
        border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
 .brand { font-weight: 700; color: var(--ink); font-size: 17px; }
+.league { display: flex; gap: 2px; margin-left: -12px; font-size: 13px; }
+.league a { color: var(--ink-2); padding: 3px 8px; border-radius: 6px; border: 1px solid transparent; }
+.league a.on { color: var(--ink); border-color: var(--border); font-weight: 600; }
+.league a:hover { text-decoration: none; color: var(--ink); }
 nav { display: flex; gap: 4px; }
 nav a { color: var(--ink-2); padding: 6px 10px; border-radius: 6px; }
 nav a.on { color: var(--ink); background: var(--page); font-weight: 600; }

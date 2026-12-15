@@ -141,8 +141,8 @@ def cmd_absence(args) -> None:
 
 
 def cmd_site(args) -> None:
-    from ncaab import site
-    con = db.connect()
+    from ncaab import site, women
+    con = db.connect(women.DB_PATH if args.women else None)
     season = args.season
     if con.execute("SELECT count(*) FROM rating_fits WHERE season = ?", [season]).fetchall()[0][0] == 0:
         latest = con.execute("SELECT max(season) FROM rating_fits").fetchall()[0][0]
@@ -152,8 +152,12 @@ def cmd_site(args) -> None:
         season = latest
     from ncaab import notes
     try:
-        s = site.build(con, season, Path(args.out), fetch_espn=not args.no_espn, notes_path=Path(args.notes),
-                       fetch_odds=not args.no_odds)
+        if args.women:      # no injury feed, odds or notes for women; its own bracket folder
+            s = site.build(con, season, Path(args.out), fetch_espn=False, fetch_odds=False,
+                           brackets=site.BRACKETS / "w", league="women", margin_sd=women.MARGIN_SD)
+        else:
+            s = site.build(con, season, Path(args.out), fetch_espn=not args.no_espn, notes_path=Path(args.notes),
+                           fetch_odds=not args.no_odds)
     except notes.NoteError as e:
         sys.exit(f"error in injury notes: {e}")
     except ValueError as e:
@@ -173,8 +177,26 @@ def cmd_site(args) -> None:
               + "; ".join(s["odds_unmatched"][:15]), file=sys.stderr)
 
 
+def cmd_women_daily(args) -> None:
+    """Women's games, schedule and ratings from the sportsdataverse files. No API calls."""
+    import tempfile
+    from ncaab import women
+    con = db.connect(women.DB_PATH)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            r = women.daily(con, args.season, Path(tmp))
+    finally:
+        con.close()
+    if "prev_rows" in r:
+        print(f"women: bootstrap season {args.season - 1}: {r['prev_rows']} rows")
+    print(f"women: {r['rows']} game rows, {r['schedule']} scheduled games"
+          + (f", ratings through {r['as_of']} ({r['games']} games)" if "as_of" in r else ", nothing to rate yet"))
+
+
 def cmd_daily(args) -> None:
     """Everything the always-on dashboard needs, in one run (see .github/workflows)."""
+    if args.women:
+        return cmd_women_daily(args)
     from ncaab import players, ratings
     con = db.connect()
     season, today = args.season, date.today()
@@ -645,6 +667,7 @@ def main(argv: list[str] | None = None) -> None:
     dl = sub.add_parser("daily", help="update games, players, ratings, schedule (for the dashboard job)")
     dl.add_argument("--season", type=int, default=current_season())
     dl.add_argument("--force", action="store_true")
+    dl.add_argument("--women", action="store_true", help="women's games instead (no API calls; data/ncaaw.duckdb)")
     dl.set_defaults(fn=cmd_daily)
 
     st = sub.add_parser("site", help="build the static dashboard (no API calls)")
@@ -653,6 +676,7 @@ def main(argv: list[str] | None = None) -> None:
     st.add_argument("--no-espn", action="store_true", help="skip the ESPN injury feed")
     st.add_argument("--no-odds", action="store_true", help="skip the Pinnacle odds fetch")
     st.add_argument("--notes", default="injuries.csv", help="manual injury notes (see ncaab.notes)")
+    st.add_argument("--women", action="store_true", help="the women's site (data/ncaaw.duckdb); use --out site/w")
     st.set_defaults(fn=cmd_site)
 
     sc = sub.add_parser("schedule", help="a team's upcoming games")

@@ -34,22 +34,27 @@ def serve(root: Path) -> tuple[http.server.ThreadingHTTPServer, str]:
     return httpd, f"http://127.0.0.1:{httpd.server_address[1]}/"
 
 
-def main(root: str) -> int:
-    root = Path(root)
+def site_checks(root: Path, prefix: str = "") -> list[tuple[str, str, int]]:
+    """(route, selector, minimum matches) for one site: the men's at the root, the women's under w/."""
     data = json.loads((root / "data.json").read_text())
+    women = data.get("league") == "women"
     top = [t["id"] for t in data["teams"][:2]]
-    checks = [                                  # (route, selector, minimum matches)
+    checks = [
         ("#/", "main table tbody tr", 50),
         ("#/", "main svg circle", 300),
+        ("#/", "#league a.on", 1),                 # the Men / Women switch
         ("#/games", "main .game", 1),
-        ("#/availability", "main table tbody tr", 1),
         (f"#/team/{top[0]}", "main table.profile tbody tr", 10),
         (f"#/team/{top[0]}", "main svg path.line", 1),
         (f"#/matchup/{top[0]}/{top[1]}", "main table.battles tbody tr", 5),
         (f"#/matchup/{top[0]}/{top[1]}", "main .proj-head", 1),
-        (f"#/matchup/{top[0]}/{top[1]}", "main .grid2 ul.players li", 6),   # three per team at least
-        (f"#/team/{top[0]}", "main ul.players li", 3),
     ]
+    if not women:                                 # the women's site has no player box scores yet
+        checks += [
+            ("#/availability", "main table tbody tr", 1),
+            (f"#/matchup/{top[0]}/{top[1]}", "main .grid2 ul.players li", 6),   # three per team at least
+            (f"#/team/{top[0]}", "main ul.players li", 3),
+        ]
     t0, t1 = (json.loads((root / "teams" / f"{t}.json").read_text()) for t in top)
     if t0.get("style"):                         # ESPN play-by-play may still be catching up
         checks.append((f"#/team/{top[0]}", "main table.profile", 2))
@@ -57,6 +62,14 @@ def main(root: str) -> int:
             checks.append((f"#/matchup/{top[0]}/{top[1]}", "main section .scroll table tbody tr", 12))
     bracket = json.loads((root / "bracket.json").read_text())
     checks.append(("#/bracket", "main table tbody tr", 64) if bracket else ("#/bracket", "main h1", 1))
+    return [(prefix + route, sel, n) for route, sel, n in checks]
+
+
+def main(root: str) -> int:
+    root = Path(root)
+    checks = site_checks(root)
+    if (root / "w" / "data.json").exists():
+        checks += site_checks(root / "w", "w/")
     httpd, base = serve(root)
     failures = []
     with sync_playwright() as p:

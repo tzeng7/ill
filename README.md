@@ -227,6 +227,30 @@ Settings were tuned on 2023–24 only, then scored once on 2025–26 (10,739 gam
 - Φ(margin / 10.7) had the best log loss on 2023–24. On 2025–26 its calibration bins were within 0.9 points of the actual win rates (stats model at 11.4: within 2.1).
 - `ncaab daily` fetches last season's lines once (about 6 API calls), then this season's since the last stored game (about 1 call a run). Without stored lines the site falls back to the stats model alone.
 
+## Women's site (NCAAW)
+
+The dashboard has a women's copy at `/w/` (the Men / Women switch in the header). CBBD has no women's data, so it comes from the [sportsdataverse](https://github.com/sportsdataverse/sportsdataverse-data) season files: ESPN box scores and schedules, one Parquet file per season, CC BY 4.0, updated daily upstream. `src/ncaab/women.py` loads them into the same tables as the men's data, in `data/ncaaw.duckdb`.
+
+```bash
+uv run ncaab daily --women              # this season (and last season once): no API calls, ~3 s
+uv run ncaab site --women --out site/w  # after the men's site, which replaces site/
+```
+
+The rating model is the men's, tested on women's games (2022–23 to 2025–26, each projected from ratings fit on earlier games only):
+
+| | Women | Men, same seasons |
+|---|---|---|
+| Regular-season games | 18,313 | 19,176 |
+| Favorite won | 75.4% | 70.8% |
+| Margin RMSE | 12.1 | 11.4 |
+| NCAA tournament winners picked (268 games) | 80.2% | 71.6% |
+| Home-court edge | 2.85 pts | 3.02 pts |
+| Win-probability spread (`MARGIN_SD`) | 11.8 | 11.4 |
+
+Win probabilities landed within 2 points of actual results in every 10-point band (about 3,500 games each). Tuning the ridge and preseason prior for women changed the margin RMSE by 0.02, so they stay the men's. Opponents' three-point percentage carried over from Nov–Dec to Jan–Mar at 0.00–0.07 for women (the team luck note uses these numbers); the share of threes allowed at 0.51–0.57.
+
+Not on the women's site yet: player pages and availability (needs the player box score files), shot profile and pace, betting lines (no free women's source found), and the bracket (the files have no seeds; a `brackets/w/<season>.csv` file would supply them in March).
+
 ## Shot profile and pace (ESPN play-by-play)
 
 `src/ncaab/pbp.py` reads ESPN's public play-by-play (no key, no CBBD calls) and keeps per-team counts for each game. Team pages show a **shot profile and pace** table; the matchup page shows a **style matchup** (each offense's habits against what the other defense allows, with 70+ point percentile gaps marked "clash").
@@ -291,6 +315,7 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 | `src/ncaab/lines.py`, `market.py` | Past betting lines; the model tested against them |
 | `src/ncaab/odds.py` | Current Pinnacle lines for the dashboard |
 | `src/ncaab/pbp.py` | ESPN play-by-play: shot locations, pace, transition per team |
+| `src/ncaab/women.py` | Women's games and schedule from the sportsdataverse files |
 | `src/ncaab/lineratings.py` | Ratings fitted to closing lines; the 50/50 projection blend |
 | `src/ncaab/bracket.py` | Bracket files, past-bracket rebuild, Monte Carlo simulation |
 | `src/ncaab/profile.py` | Opponent-adjusted stats, team profiles, head-to-head data |

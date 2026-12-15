@@ -183,3 +183,20 @@ def test_slow_start_shooter_is_due_to_heat_up(con, tmp_path):
     luck = strict(out / "teams" / "1.json")["luck"]
     assert set(luck) == {"opp_fg3_pct", "d1_fg3_pct", "games", "lucky_pts"}
     assert (luck["lucky_pts"] > 0) == (luck["opp_fg3_pct"] < luck["d1_fg3_pct"])
+
+
+def test_women_build_uses_its_own_spread_and_label(con, tmp_path):
+    men, _, strict = build(con, tmp_path)
+    out = tmp_path / "w"
+    site.build(con, 2027, out, now=NOW, injuries=[], fetch_espn=False, fetch_odds=False,
+               brackets=tmp_path / "no_brackets", league="women", margin_sd=20.0)
+    d_m, d_w = strict(men / "data.json"), strict(out / "data.json")
+    assert d_m["league"] == "men" and d_w["league"] == "women"
+    assert d_w["model"]["margin_sd"] == 20.0
+    g_m = {g["game_id"]: g["projection"] for g in d_m["games"]}
+    g_w = {g["game_id"]: g["projection"] for g in d_w["games"]}
+    p_m, p_w = g_m[9001], g_w[9001]
+    assert p_w["margin"] == p_m["margin"]                   # same ratings, same margin
+    z = p_m["margin"] / 20.0                                # wider spread: closer to a coin flip
+    assert p_w["home_win"] == pytest.approx(0.5 * (1 + __import__("math").erf(z / 2 ** 0.5)), abs=0.0006)
+    assert abs(p_w["home_win"] - 0.5) < abs(p_m["home_win"] - 0.5)

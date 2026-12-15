@@ -99,13 +99,14 @@ def _side(r) -> Side:
 
 
 def project(home: pd.Series, away: pd.Series, fit: dict, neutral: bool,
-            lf: lineratings.LineFit | None = None) -> dict:
+            lf: lineratings.LineFit | None = None, margin_sd: float = MARGIN_SD) -> dict:
     """Stats-model projection, with the margin averaged with line ratings when they exist.
 
     The total stays the stats model's; the scores are split around the blended margin.
     """
     h, a = _side(home), _side(away)
-    poss, stats_margin = predict(h, a, fit["avg_eff"], fit["avg_tempo"], fit["hca"], 0 if neutral else 1)
+    poss, stats_margin = predict(h, a, fit["avg_eff"], fit["avg_tempo"], fit["hca"], 0 if neutral else 1,
+                         margin_sd)
     line = lineratings.line_margin(lf, h.team_id, a.team_id, neutral)
     total = h.pts + a.pts
     if line is None:
@@ -136,7 +137,8 @@ def _version_assets(out: Path) -> None:
 
 def _games(con, season: int, rt: pd.DataFrame, fit: dict, now: datetime, days: int,
            team_id: int | None = None, limit: int | None = None,
-           odds_by: dict[int, dict] | None = None, lf: lineratings.LineFit | None = None) -> list[dict]:
+           odds_by: dict[int, dict] | None = None, lf: lineratings.LineFit | None = None,
+           margin_sd: float = MARGIN_SD) -> list[dict]:
     q = """SELECT * FROM schedule WHERE season = ? AND start_date >= ? AND start_date < ?"""
     params: list = [season, now - timedelta(hours=3), now + timedelta(days=days)]
     if team_id is not None:
@@ -155,7 +157,7 @@ def _games(con, season: int, rt: pd.DataFrame, fit: dict, now: datetime, days: i
             hr, ar = rt.loc[g["home_team_id"]], rt.loc[g["away_team_id"]]
             info["home_rank"], info["away_rank"] = int(hr["rank"]), int(ar["rank"])
             info["power"] = bool(hr.conference in POWER_CONFS or ar.conference in POWER_CONFS)
-            info["projection"] = project(hr, ar, fit, bool(g["neutral_site"]), lf)
+            info["projection"] = project(hr, ar, fit, bool(g["neutral_site"]), lf, margin_sd)
         else:
             info["power"], info["projection"] = False, None
         info["odds"] = (odds_by or {}).get(info["game_id"])
@@ -185,7 +187,7 @@ BRACKETS = Path(__file__).parents[2] / "brackets"     # brackets/<season>.csv (s
 
 
 def bracket_page(con: duckdb.DuckDBPyConnection, season: int, as_of: date,
-                 brackets: Path = BRACKETS) -> dict | None:
+                 brackets: Path = BRACKETS, margin_sd: float = MARGIN_SD) -> dict | None:
     """Advancement odds for this season's bracket when brackets/<season>.csv exists.
 
     Before the field is set, last season's bracket instead: the odds the model gave
@@ -211,7 +213,7 @@ def bracket_page(con: duckdb.DuckDBPyConnection, season: int, as_of: date,
             return None
         mode = "past"
     s.line = None if lf is None else lf.ratings
-    adv = br.advancement(b, s, BRACKET_SIMS, seed=0)
+    adv = br.advancement(b, s, BRACKET_SIMS, margin_sd=margin_sd, seed=0)
     rows = []
     for r in adv.itertuples():
         row = {"team_id": int(r.team_id), "team": r.team, "region": r.region, "seed": int(r.seed),
@@ -228,11 +230,14 @@ def bracket_page(con: duckdb.DuckDBPyConnection, season: int, as_of: date,
 
 def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime | None = None,
           injuries: list[dict] | None = None, fetch_espn: bool = True,
-          notes_path: Path | None = None, brackets: Path = BRACKETS, fetch_odds: bool = True) -> dict:
+          notes_path: Path | None = None, brackets: Path = BRACKETS, fetch_odds: bool = True,
+          league: str = "men", margin_sd: float = MARGIN_SD) -> dict:
     """Write the site to `out`. Returns a small summary for logging.
 
     notes_path: the manual injury notes CSV (ncaab.notes). A bad row raises
     notes.NoteError before anything is written.
+    league: "men" or "women"; the page shows it and links to the other.
+    margin_sd: the spread that turns a margin into a win probability (women's differs).
     """
     now = (now or datetime.now(timezone.utc)).replace(tzinfo=None)    # naive UTC, like the tables
     as_of = latest_as_of(con, season)
@@ -292,7 +297,7 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
     odds_by, odds_missed = odds.match(odds.latest(con, now), sched)
     odds_at = odds.last_fetch(con)
 
-    games = _games(con, season, rt, fit, now, GAME_DAYS, odds_by=odds_by, lf=lf)
+    games = _games(con, season, rt, fit, now, GAME_DAYS, odds_by=odds_by, lf=lf, margin_sd=margin_sd)
     # Who is missing, per team: box-score flags, overridden by your notes for the same player.
     missing = avail[avail["status"].isin(["out", "missed last"])]
     out_names: dict[int, list[dict]] = {}
@@ -312,11 +317,11 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
 
     data = {
         "generated_at": now.replace(tzinfo=timezone.utc).isoformat(timespec="minutes"),
-        "season": season, "as_of": as_of, "n_games": int(fit["n_games"]),
+        "league": league, "season": season, "as_of": as_of, "n_games": int(fit["n_games"]),
         "hca_points": round(fit["hca"] * fit["avg_tempo"] / 100 * 2, 1),
         "power_confs": POWER_CONFS,
         "model": {"avg_eff": fit["avg_eff"], "avg_tempo": fit["avg_tempo"], "hca": fit["hca"],
-                  "margin_sd": MARGIN_SD, "mus": {k: round(float(v), 5) for k, v in mus.items()},
+                  "margin_sd": margin_sd, "mus": {k: round(float(v), 5) for k, v in mus.items()},
                   "absence_k": ABSENCE_K,
                   "line_hca": None if lf is None else round(lf.hca, 3), "line_weight": lineratings.WEIGHT,
                   "blend_sd": lineratings.BLEND_SD, "line_games": 0 if lf is None else lf.n_games,
@@ -336,7 +341,7 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
     shutil.copytree(STATIC, out)
     _version_assets(out)
     _write(out / "data.json", data)
-    bk = bracket_page(con, season, as_of, brackets)
+    bk = bracket_page(con, season, as_of, brackets, margin_sd)
     _write(out / "bracket.json", bk)
 
     hist_by = {k: g.sort_values("as_of") for k, g in hist.groupby("team_id")}
@@ -379,7 +384,8 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
         _write(out / "teams" / f"{tid}.json", {
             **r, "profile": prof,
             "history": [] if h is None else h[["as_of", "rank", "adj_em"]].round(2).to_dict("records"),
-            "upcoming": _games(con, season, rt, fit, now, 200, team_id=tid, limit=6, odds_by=odds_by, lf=lf),
+            "upcoming": _games(con, season, rt, fit, now, 200, team_id=tid, limit=6, odds_by=odds_by, lf=lf,
+                               margin_sd=margin_sd),
             "results": res, "rotation": roster, "players": cards, "allowed": allow_by.get(tid), "luck": luck_by.get(tid), "style": style_by.get(tid),
             "avg_poss": None if tid not in avg_poss else round(float(avg_poss[tid]), 2),
         })

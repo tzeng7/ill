@@ -62,8 +62,20 @@ jobs:
           path: data/ncaab.duckdb
           key: ncaab-db-${{ github.run_id }}
 
+      # Women's games, schedule and ratings from the sportsdataverse season files: no API
+      # calls, about 3 seconds, rebuilt from scratch each run (so not cached). Optional:
+      # a failure leaves the men's site to deploy without the women's pages.
+      - name: Women's games and ratings
+        id: women
+        continue-on-error: true
+        run: uv run ncaab daily --women
+
       - name: Build site
         run: uv run ncaab site --out site
+
+      - name: Build women's site
+        if: steps.women.outcome == 'success'
+        run: uv run ncaab site --women --out site/w || { rm -rf site/w; echo "::warning::women's site not built"; }
 
       # Load every page in a headless browser. A JavaScript error, an empty page, or a page
       # wider than a phone screen stops the deploy, so the live site keeps its last good version.

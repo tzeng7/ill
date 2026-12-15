@@ -70,6 +70,29 @@ function statusEl(st) {
   return m ? h("span", { class: `status ${m.cls}` }, h("i", { "aria-hidden": "true" }, m.icon), m.label) : "";
 }
 
+// ---------- men / women ----------
+// The women's site is a second copy of these files under w/, with its own data.
+const WOMEN = () => DATA.league === "women";
+const SHARED_PAGES = ["", "games", "matchup", "bracket"];   // team ids differ between the two sites
+function setupLeague() {
+  const w = WOMEN();
+  document.querySelector(".brand").textContent = w ? "NCAAW ratings" : "NCAAB ratings";
+  document.title = w ? "NCAAW ratings" : "NCAAB ratings";
+  if (w) {
+    document.querySelector('nav a[data-route="availability"]').remove();   // needs player box scores
+    document.querySelector("footer p").replaceChildren("Game data: ESPN, via ",
+      h("a", { href: "https://github.com/sportsdataverse/wehoop" }, "sportsdataverse"),
+      " (CC BY 4.0). Win probabilities are model estimates.");
+  }
+}
+function leagueLinks(page) {
+  const w = WOMEN(), keep = SHARED_PAGES.includes(page || "") ? `#/${page || ""}` : "#/";
+  const other = (w ? "../" : "w/") + keep;
+  document.getElementById("league").replaceChildren(
+    h("a", { href: w ? other : "#/", class: w ? "" : "on", "aria-current": w ? null : "page" }, "Men"),
+    h("a", { href: w ? "#/" : other, class: w ? "on" : "", "aria-current": w ? "page" : null }, "Women"));
+}
+
 // ---------- routing ----------
 async function route() {
   hideTip();
@@ -81,8 +104,10 @@ async function route() {
     document.getElementById("updated").textContent =
       `Updated ${t.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` +
       (stale ? ` · ratings through ${DATA.as_of}` : "");
+    setupLeague();
   }
   const [, page, arg] = location.hash.split("/");
+  leagueLinks(page);
   document.querySelectorAll("nav a").forEach((a) =>
     a.classList.toggle("on", a.dataset.route === (page || "ratings")));
   window.scrollTo(0, 0);
@@ -453,9 +478,10 @@ const LUCK_MIN = 2;   // points per game
 const luckLine = (T) => T.luck && Math.abs(T.luck.lucky_pts) >= LUCK_MIN ? h("p", null,
   h("b", null, `${T.team} defense: opponents ${T.luck.lucky_pts > 0 ? "cold" : "hot"} from three. `),
   `Opponents have shot ${pct(T.luck.opp_fg3_pct)} from three against ${T.team} (D1 average ${pct(T.luck.d1_fg3_pct)}). ` +
-  `In 2024–25 and 2025–26 this barely carried over from Nov–Dec to Jan–Mar (correlation 0.08), so most of the ` +
+  (WOMEN() ? `In women's games from 2022–23 to 2025–26 this did not carry over from Nov–Dec to Jan–Mar (correlation 0.00–0.07), so most of the `
+            : `In 2024–25 and 2025–26 this barely carried over from Nov–Dec to Jan–Mar (correlation 0.08), so most of the `) +
   `${Math.abs(T.luck.lucky_pts).toFixed(1)} points a game it has ${T.luck.lucky_pts > 0 ? "saved" : "cost"} is likely to fade. ` +
-  `What a defense controls shows up in how many threes it allows: that share carried over at 0.49–0.60.`) : "";
+  `What a defense controls shows up in how many threes it allows: that share carried over at ${WOMEN() ? "0.51–0.57" : "0.49–0.60"}.`) : "";
 
 async function renderMatchup(aId, bId, venue) {
   const list = h("datalist", { id: "teamlist" }, DATA.teams.map((t) => h("option", { value: t.team })));
@@ -559,7 +585,9 @@ async function renderMatchup(aId, bId, venue) {
         h("span", { style: `width:${(L.prob * 100).toFixed(1)}%` })),
       adj ? h("p", null, `With players listed as out: `, h("b", null, `${line(adj).text} · ${pct(line(adj).prob)}`)) : ""),
     linesBlock,
-    h("section", null, h("h2", null, "Players to watch"),
+    !(A.players || []).length && !(B.players || []).length
+      ? (luckLine(A) || luckLine(B) ? h("section", null, h("h2", null, "Three-point luck"), luckLine(A), luckLine(B)) : "")
+      : h("section", null, h("h2", null, "Players to watch"),
       h("p", { class: "sub" }, "Each team's go-to player, plus players whose strength meets something this opponent gives up. " +
         "Points scale the player's average for this game's pace and the opponent's defense. " +
         "Other expected numbers scale for what the opponent allows: in past games, 27–83% of that tilt showed up, depending on the stat."),
@@ -683,9 +711,9 @@ async function renderTeam(id) {
   const watchBlock = watch.length ? h("section", null, h("h2", null, "Players to watch"),
     h("ul", { class: "players" }, watch.map((x) => playerItem(x, [standsOut(x)[0] ? h("div", null, standsOut(x)[0]) : "", regLine(x)])))) : "";
   const regBlock = regress.length || luckLine(t) ? h("section", null, h("h2", null, "Regression watch"),
-    h("p", { class: "sub" }, "Three-point shooting far from last season's (60+ attempts last season). " +
+    regress.length ? h("p", { class: "sub" }, "Three-point shooting far from last season's (60+ attempts last season). " +
       "The best guess blends both seasons with the D1 average; in tests it beat assuming either season. " +
-      "Early samples are small: any one player can keep a hot start or stay cold."),
+      "Early samples are small: any one player can keep a hot start or stay cold.") : "",
     luckLine(t), regress.length ? h("ul", { class: "players" }, regress.map((x) => playerItem(x, regLine(x)))) : "") : "";
 
   const upcoming = t.upcoming.length ? h("table", null, h("tbody", null, t.upcoming.map((g) => {
@@ -730,7 +758,7 @@ async function renderTeam(id) {
         t.style ? h("section", null, h("h2", null, "Shot profile and pace"),
           h("p", { class: "sub" }, `${t.style.games} games. ` + STYLE_NOTE), h("div", { class: "scroll" }, styleTable(t.style))) : "",
         watchBlock, regBlock,
-        h("section", { class: "scroll" }, h("h2", null, "Rotation"), rot)),
+        WOMEN() && !t.rotation.length ? "" : h("section", { class: "scroll" }, h("h2", null, "Rotation"), rot)),
       h("aside", null,
         h("section", null, h("h2", null, "Rating by week"), trendBox,
           h("details", null, h("summary", null, "Show as table"), h("table", null, h("tbody", null,
