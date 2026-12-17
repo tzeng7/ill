@@ -27,17 +27,30 @@
     return { poss, ptsA, ptsB, margin, winA: phi(margin / m.margin_sd) };
   }
 
-  // The site's projection: the stats margin averaged with the line-rating margin
-  // (ncaab.lineratings), when both teams have a line rating. The total stays the
-  // stats model's; the scores are split around the blended margin.
+  // Widen a lopsided margin (ncaab.blowout.widen): the ridge ratings compress extremes.
+  function widen(margin, m) {
+    const c = m.stretch_c || 0, extra = Math.abs(margin) - (m.stretch_k || 0);
+    return c === 0 || extra <= 0 ? margin : margin + c * extra * Math.sign(margin);
+  }
+
+  // The site's projection (ncaab.site.project). Margin: the stats margin averaged
+  // with the line-rating margin when both teams have one, then widened; the win
+  // chance uses the margin before widening. Total: the stats total averaged with
+  // the line-fitted total when both teams have one. Scores split around the margin.
   function project(a, b, m, siteA, shiftA = 0, shiftB = 0) {
     const s = predict(a, b, m, siteA, shiftA, shiftB);
-    if (a.lr == null || b.lr == null || m.line_hca == null) return { ...s, statsMargin: s.margin, lineMargin: null };
-    const lineMargin = a.lr - b.lr + m.line_hca * siteA;
-    const margin = (1 - m.line_weight) * s.margin + m.line_weight * lineMargin;
-    const total = s.ptsA + s.ptsB;
-    return { poss: s.poss, ptsA: (total + margin) / 2, ptsB: (total - margin) / 2, margin,
-             winA: phi(margin / m.blend_sd), statsMargin: s.margin, lineMargin };
+    const statsTotal = s.ptsA + s.ptsB;
+    const lineTotal = a.lt == null || b.lt == null || m.tot_mu == null ? null : m.tot_mu + a.lt + b.lt;
+    const total = lineTotal == null ? statsTotal : (1 - m.tot_weight) * statsTotal + m.tot_weight * lineTotal;
+    let lineMargin = null, raw = s.margin, winA = s.winA;
+    if (a.lr != null && b.lr != null && m.line_hca != null) {
+      lineMargin = a.lr - b.lr + m.line_hca * siteA;
+      raw = (1 - m.line_weight) * s.margin + m.line_weight * lineMargin;
+      winA = phi(raw / m.blend_sd);
+    }
+    const margin = widen(raw, m);
+    return { poss: s.poss, ptsA: (total + margin) / 2, ptsB: (total - margin) / 2, margin, winA,
+             statsMargin: s.margin, lineMargin, statsTotal, lineTotal };
   }
 
   // Points of margin a team loses with these players out.

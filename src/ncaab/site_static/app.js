@@ -30,7 +30,7 @@ const signed = (x, d = 1) => (x > 0 ? "+" : x < 0 ? "−" : "") + Math.abs(x).to
 const pct = (x) => Math.round(x * 100) + "%";
 // What the projections are, in one sentence (the line ratings exist once betting lines are stored).
 const blendNote = () => DATA.model.line_hca != null
-  ? "Projections average this site's stats model with team ratings fitted to past betting lines." : "";
+  ? "Projections average this site's stats model with team ratings fitted to past betting lines (spreads and totals)." : "";
 // Betting lines: American price, points, and the favorite's spread from the home team's line.
 const price = (x) => (x == null ? "—" : (x > 0 ? "+" : "−") + Math.abs(Math.round(x)));
 const pts = (x) => (Number.isInteger(x) ? x.toFixed(0) : x.toFixed(1));

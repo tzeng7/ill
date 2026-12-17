@@ -122,11 +122,12 @@ def test_stored_pinnacle_odds_reach_game_rows(con, tmp_path):
 
 
 def test_projections_average_in_line_ratings_when_lines_exist(con, tmp_path):
-    from ncaab import lineratings
+    from ncaab import blowout, lineratings
     g = con.execute("SELECT game_id, season, start_date, team_id, opponent_id, pts - opp_pts AS m "
                     "FROM d1_team_games WHERE is_home").df()
     lines = pd.DataFrame({"game_id": g.game_id, "provider": "book", "season": g.season, "start_date": g.start_date,
-                          "home_team_id": g.team_id, "away_team_id": g.opponent_id, "spread": -g.m * 0.5})
+                          "home_team_id": g.team_id, "away_team_id": g.opponent_id, "spread": -g.m * 0.5,
+                          "over_under": 140.0 + g.team_id - g.opponent_id * 0.5})
     con.register("ln", lines)
     con.execute("INSERT INTO lines BY NAME SELECT * FROM ln")
     out, summary, strict = build(con, tmp_path)
@@ -136,12 +137,20 @@ def test_projections_average_in_line_ratings_when_lines_exist(con, tmp_path):
     p = {x["game_id"]: x for x in strict(out / "data.json")["games"]}[9001]["projection"]
     line = lineratings.line_margin(lf, 0, 1, neutral=False)
     assert p["line_margin"] == pytest.approx(line, abs=0.051)
-    assert p["margin"] == pytest.approx((p["stats_margin"] + line) / 2, abs=0.06)
-    assert p["home_win"] == pytest.approx(lineratings.win_prob(p["margin"]), abs=0.003)
+    raw = (p["stats_margin"] + line) / 2
+    assert p["margin"] == pytest.approx(blowout.widen(raw, "men"), abs=0.07)
+    assert p["home_win"] == pytest.approx(lineratings.win_prob(raw), abs=0.003)   # before widening
     assert p["home_pts"] - p["away_pts"] == pytest.approx(p["margin"], abs=0.11)
+    tot = lineratings.line_total(lf, 0, 1)
+    assert p["line_total"] == pytest.approx(tot, abs=0.051)
+    assert p["total"] == pytest.approx((p["stats_total"] + tot) / 2, abs=0.06)
+    assert p["home_pts"] + p["away_pts"] == pytest.approx(p["total"], abs=0.11)
     data = strict(out / "data.json")
     assert data["model"]["blend_sd"] == lineratings.BLEND_SD
-    assert all(t["lr"] is not None for t in data["teams"])
+    assert data["model"]["tot_weight"] == lineratings.TOT_WEIGHT and data["model"]["tot_mu"] is not None
+    assert (data["model"]["stretch_c"], data["model"]["stretch_k"]) == blowout.STRETCH["men"]
+    assert all(t["lr"] is not None and t["lt"] is not None for t in data["teams"])
+    assert strict(out / "teams" / "0.json")["lt"] is not None      # the matchup page reads it from here
 
 
 def test_assets_are_versioned_by_content(con, tmp_path):

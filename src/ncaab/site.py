@@ -24,7 +24,7 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
-from . import espn, ingest, lineratings, notes, odds, pbp, players, profile, ratings, schedule
+from . import blowout, espn, ingest, lineratings, notes, odds, pbp, players, profile, ratings, schedule
 from .matchup import MARGIN_SD, Side, latest_as_of, predict
 
 POWER_CONFS = ["ACC", "Big Ten", "Big 12", "SEC", "Big East"]
@@ -99,25 +99,34 @@ def _side(r) -> Side:
 
 
 def project(home: pd.Series, away: pd.Series, fit: dict, neutral: bool,
-            lf: lineratings.LineFit | None = None, margin_sd: float = MARGIN_SD) -> dict:
-    """Stats-model projection, with the margin averaged with line ratings when they exist.
+            lf: lineratings.LineFit | None = None, margin_sd: float = MARGIN_SD,
+            league: str = "men") -> dict:
+    """Stats-model projection, averaged with line ratings when they exist.
 
-    The total stays the stats model's; the scores are split around the blended margin.
+    Margin: the stats margin averaged with the line-rating margin, then widened
+    when lopsided (ncaab.blowout). Win probability uses the margin before widening.
+    Total: the stats total averaged with the line-fitted total.
+    The scores are split around the margin.
     """
     h, a = _side(home), _side(away)
     poss, stats_margin = predict(h, a, fit["avg_eff"], fit["avg_tempo"], fit["hca"], 0 if neutral else 1,
                          margin_sd)
     line = lineratings.line_margin(lf, h.team_id, a.team_id, neutral)
-    total = h.pts + a.pts
+    stats_total = h.pts + a.pts
+    line_total = lineratings.line_total(lf, h.team_id, a.team_id)
+    total = lineratings.blend_total(stats_total, line_total)
     if line is None:
         margin, win = stats_margin, h.win_prob
     else:
         margin = lineratings.blend(stats_margin, line)
         win = lineratings.win_prob(margin)
+    margin = blowout.widen(margin, league)
     return {"home_pts": round((total + margin) / 2, 1), "away_pts": round((total - margin) / 2, 1),
             "home_win": round(win, 3), "margin": round(margin, 1), "total": round(total, 1),
             "possessions": round(poss, 1), "stats_margin": round(stats_margin, 1),
-            "line_margin": None if line is None else round(line, 1)}
+            "line_margin": None if line is None else round(line, 1),
+            "stats_total": round(stats_total, 1),
+            "line_total": None if line_total is None else round(line_total, 1)}
 
 
 ASSETS = ("style.css", "model.js", "app.js")
@@ -138,7 +147,7 @@ def _version_assets(out: Path) -> None:
 def _games(con, season: int, rt: pd.DataFrame, fit: dict, now: datetime, days: int,
            team_id: int | None = None, limit: int | None = None,
            odds_by: dict[int, dict] | None = None, lf: lineratings.LineFit | None = None,
-           margin_sd: float = MARGIN_SD) -> list[dict]:
+           margin_sd: float = MARGIN_SD, league: str = "men") -> list[dict]:
     q = """SELECT * FROM schedule WHERE season = ? AND start_date >= ? AND start_date < ?"""
     params: list = [season, now - timedelta(hours=3), now + timedelta(days=days)]
     if team_id is not None:
@@ -157,7 +166,7 @@ def _games(con, season: int, rt: pd.DataFrame, fit: dict, now: datetime, days: i
             hr, ar = rt.loc[g["home_team_id"]], rt.loc[g["away_team_id"]]
             info["home_rank"], info["away_rank"] = int(hr["rank"]), int(ar["rank"])
             info["power"] = bool(hr.conference in POWER_CONFS or ar.conference in POWER_CONFS)
-            info["projection"] = project(hr, ar, fit, bool(g["neutral_site"]), lf, margin_sd)
+            info["projection"] = project(hr, ar, fit, bool(g["neutral_site"]), lf, margin_sd, league)
         else:
             info["power"], info["projection"] = False, None
         info["odds"] = (odds_by or {}).get(info["game_id"])
@@ -323,6 +332,7 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
             "rank_change": None if tid not in prev_rank.index else int(prev_rank[tid] - r.rank),
             "flags": int(flags.get(tid, 0)),
             "lr": None if lf is None or tid not in lf.ratings.index else round(float(lf.ratings[tid]), 2),
+            "lt": None if lf is None or lf.tot is None or tid not in lf.tot.index else round(float(lf.tot[tid]), 2),
         })
 
     # Pinnacle odds: fetch, then match to scheduled games. Fails soft.
@@ -333,7 +343,8 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
     odds_by, odds_missed = odds.match(odds.latest(con, now), sched)
     odds_at = odds.last_fetch(con)
 
-    games = _games(con, season, rt, fit, now, GAME_DAYS, odds_by=odds_by, lf=lf, margin_sd=margin_sd)
+    games = _games(con, season, rt, fit, now, GAME_DAYS, odds_by=odds_by, lf=lf, margin_sd=margin_sd,
+                   league=league)
     # Who is missing, per team: box-score flags, overridden by your notes for the same player.
     missing = avail[avail["status"].isin(["out", "missed last"])]
     out_names: dict[int, list[dict]] = {}
@@ -361,6 +372,9 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
                   "absence_k": ABSENCE_K,
                   "line_hca": None if lf is None else round(lf.hca, 3), "line_weight": lineratings.WEIGHT,
                   "blend_sd": lineratings.BLEND_SD, "line_games": 0 if lf is None else lf.n_games,
+                  "tot_mu": None if lf is None or lf.tot_mu is None else round(lf.tot_mu, 3),
+                  "tot_weight": lineratings.TOT_WEIGHT,
+                  "stretch_c": blowout.STRETCH[league][0], "stretch_k": blowout.STRETCH[league][1],
                   "pass_through": players.PASS_THROUGH, "n_teams": len(allow_by)},
         "teams": teams, "games": games,
         "availability": av.drop(columns=["conference"]).to_dict("records"),
@@ -427,7 +441,7 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
             **r, "profile": prof,
             "history": [] if h is None else h[["as_of", "rank", "adj_em"]].round(2).to_dict("records"),
             "upcoming": _games(con, season, rt, fit, now, 200, team_id=tid, limit=6, odds_by=odds_by, lf=lf,
-                               margin_sd=margin_sd),
+                               margin_sd=margin_sd, league=league),
             "results": res, "rotation": roster, "players": cards, "allowed": allow_by.get(tid), "luck": luck_by.get(tid), "style": style_by.get(tid),
             "avg_poss": None if tid not in avg_poss else round(float(avg_poss[tid]), 2),
         })

@@ -74,14 +74,17 @@ def test_absence_shift():
 def test_project_blends_like_python():
     from ncaab import lineratings
     rng = np.random.default_rng(5)
+    from ncaab import blowout
+    c, k = blowout.STRETCH["men"]
     m = {"avg_eff": 104.0, "avg_tempo": 68.0, "hca": 1.7, "margin_sd": MARGIN_SD,
-         "line_hca": 3.1, "line_weight": lineratings.WEIGHT, "blend_sd": lineratings.BLEND_SD}
+         "line_hca": 3.1, "line_weight": lineratings.WEIGHT, "blend_sd": lineratings.BLEND_SD,
+         "tot_mu": 141.0, "tot_weight": lineratings.TOT_WEIGHT, "stretch_c": c, "stretch_k": k}
     cases = []
     for _ in range(20):
         side = lambda: dict(adj_o=float(rng.normal(110, 8)), adj_d=float(rng.normal(100, 8)),
-                            adj_t=float(rng.normal(68, 3)), lr=float(rng.normal(0, 8)))
+                            adj_t=float(rng.normal(68, 3)), lr=float(rng.normal(0, 8)), lt=float(rng.normal(0, 4)))
         cases.append({"a": side(), "b": side(), "site": int(rng.integers(-1, 2))})
-    cases.append({**cases[0], "b": {**cases[0]["b"], "lr": None}})          # no line rating: stats only
+    cases.append({**cases[0], "b": {**cases[0]["b"], "lr": None, "lt": None}})   # no line ratings: stats only
     js = node("console.log(JSON.stringify(IN.cases.map(c => M.project(c.a, c.b, IN.m, c.site))))",
               {"cases": cases, "m": m})
     for c, j in zip(cases, js):
@@ -89,11 +92,18 @@ def test_project_blends_like_python():
         sb = Side(2, "B", None, 2, c["b"]["adj_o"], c["b"]["adj_d"], 0, c["b"]["adj_t"])
         _, stats = matchup.predict(sa, sb, m["avg_eff"], m["avg_tempo"], m["hca"], c["site"])
         if c["b"]["lr"] is None:
-            assert j["margin"] == pytest.approx(stats, abs=1e-9) and j["lineMargin"] is None
+            assert j["margin"] == pytest.approx(blowout.widen(stats, "men"), abs=1e-9) and j["lineMargin"] is None
+            assert j["winA"] == pytest.approx(sa.win_prob, abs=1e-6)
+            assert j["ptsA"] + j["ptsB"] == pytest.approx(sa.pts + sb.pts, abs=1e-9) and j["lineTotal"] is None
             continue
-        lf = lineratings.LineFit(2027, None, __import__("pandas").Series({1: c["a"]["lr"], 2: c["b"]["lr"]}),
-                                 m["line_hca"], 1)
+        pd = __import__("pandas")
+        lf = lineratings.LineFit(2027, None, pd.Series({1: c["a"]["lr"], 2: c["b"]["lr"]}), m["line_hca"], 1,
+                                 tot=pd.Series({1: c["a"]["lt"], 2: c["b"]["lt"]}), tot_mu=m["tot_mu"])
         line = lf.ratings[1] - lf.ratings[2] + m["line_hca"] * c["site"]
-        assert j["margin"] == pytest.approx(lineratings.blend(stats, line), abs=1e-9)
-        assert j["winA"] == pytest.approx(lineratings.win_prob(j["margin"]), abs=1e-6)
-        assert j["ptsA"] + j["ptsB"] == pytest.approx(sa.pts + sb.pts, abs=1e-9)
+        raw = lineratings.blend(stats, line)
+        assert j["margin"] == pytest.approx(blowout.widen(raw, "men"), abs=1e-9)
+        assert j["winA"] == pytest.approx(lineratings.win_prob(raw), abs=1e-6)
+        total = lineratings.blend_total(sa.pts + sb.pts, lineratings.line_total(lf, 1, 2))
+        assert j["ptsA"] + j["ptsB"] == pytest.approx(total, abs=1e-9)
+        assert j["ptsA"] - j["ptsB"] == pytest.approx(j["margin"], abs=1e-9)
+    assert any(abs(j["margin"]) > k for j in js)          # the widening was exercised

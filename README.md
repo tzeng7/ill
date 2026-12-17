@@ -1,7 +1,7 @@
 # ncaab
 
-KenPom-style ratings and matchup analysis for NCAA men's basketball.
-Data comes from the [CollegeBasketballData API](https://collegebasketballdata.com) and is stored in a local DuckDB file.
+KenPom-style ratings and matchup analysis for NCAA men's basketball, with a women's copy (see [Women's site](#womens-site-ncaaw)).
+Men's data comes from the [CollegeBasketballData API](https://collegebasketballdata.com) and is stored in a local DuckDB file.
 
 ## First run
 
@@ -19,21 +19,25 @@ A public dashboard on GitHub Pages, rebuilt twice a day and on every push to `ma
 |---|---|
 | Ratings | Every D1 team: AdjEM, AdjO, AdjD, tempo, schedule strength, 7-day rank change, availability flags; an offense-vs-defense chart |
 | Games | The next 7 days, projected at the real venue: score, spread, win probability, who is missing, and Pinnacle's line when posted |
-| Matchup | Any two teams: projection at their next meeting's venue (or one you pick), Pinnacle's spread, total and moneyline next to the model's, each team's strengths and weaknesses, the key battles, and who is missing. Every game row links here |
+| Matchup | Any two teams: projection at their next meeting's venue (or one you pick), Pinnacle's spread, total and moneyline next to the model's, each team's strengths and weaknesses, the key battles, the style matchup, players to watch on each side, and who is missing. Every game row links here |
 | Availability | Your injury notes, then rotation players who missed recent games or lost minutes |
 | Bracket | After Selection Sunday: each team's chance to reach each round. Before it: last season's bracket as the model saw it the day before, next to what happened |
 | AP poll | Next week's AP Top 25, projected: each team's likely rank, 80% range, and chance to be top 25, top 10, and No. 1, plus how earlier projections did |
 | Model | The report card: accuracy so far this season, win-probability calibration, agreement with NET and the AP poll, data checks, and the trend |
-| Team (click any team) | Rating by week, opponent-adjusted percentiles, rotation with status, upcoming games, recent results |
+| Team (click any team) | Rating by week, opponent-adjusted percentiles, shot profile and pace, players to watch, regression watch, rotation with status, upcoming games, recent results |
+
+The Men / Women switch in the header opens the women's copy at `/w/`.
 
 Each run does this:
 
 1. Runs the tests, then restores the database from the Actions cache.
-2. `uv run ncaab daily`: fetches games, player box scores and betting lines since the last stored game (2-day overlap), refits the ratings, and refreshes the schedule when it is over 3 days old. About 3 API calls a run, plus 5 for a schedule refresh (and, once, 6 for last season's lines and 24 for its box scores). On the first run (empty cache) it also loads last season: about 45 calls.
+2. `uv run ncaab daily`: fetches games, player box scores and betting lines since the last stored game (2-day overlap), fetches ESPN play-by-play since the last stored day, refits the ratings, and refreshes the schedule when it is over 3 days old. About 3 API calls a run, plus 5 for a schedule refresh (and, once, 6 for last season's lines and 24 for its box scores). On the first run (empty cache) it also loads last season: about 45 calls. Play-by-play uses ESPN, not the API quota.
 3. Saves the database back to the cache.
-4. `uv run ncaab site --out site`: builds the static site (no API calls). A bad row in `injuries.csv` or `brackets/<season>.csv` stops the run here.
-5. `scripts/smoke_site.py`: loads every page in headless Chromium at desktop and phone widths. A JavaScript error, an empty page, or a page wider than a phone screen stops the run.
-6. Publishes `site/` to GitHub Pages. A failed step leaves the live site on its last good version.
+4. `uv run ncaab daily --women`: rebuilds the women's database from the sportsdataverse files (no API calls, not cached). This step may fail without stopping the run.
+5. `uv run ncaab site --out site`: builds the static site. It makes no CBBD API calls. It does fetch Pinnacle's lines and ESPN's injury feed, and both fail soft. A bad row in `injuries.csv` or `brackets/<season>.csv` stops the run here.
+6. `uv run ncaab site --women --out site/w`: builds the women's site, only when step 4 succeeded. A failure here drops `site/w` and leaves the men's site to deploy.
+7. `scripts/smoke_site.py`: loads every page in headless Chromium at desktop and phone widths. A JavaScript error, an empty page, or a page wider than a phone screen stops the run.
+8. Publishes `site/` to GitHub Pages. A failed step leaves the live site on its last good version.
 
 **Setup (once):** add the API key as a repository secret, and set Pages to deploy from GitHub Actions. Run the workflow by hand from the Actions tab (or `gh workflow run daily.yml`) to publish right away.
 
@@ -215,7 +219,7 @@ uv run ncaab market --first 2022 --last 2026   # no API calls, about 40 seconds
 
 ### Line-fitted ratings (used for projections)
 
-`src/ncaab/lineratings.py` fits one rating per team to the closing spreads of games already played: home margin = r_home − r_away + home edge. It uses ridge regression (λ 0.25) toward last season's final line ratings × 0.9, with a 90-day half-life on older games. The site's projections, the matchup page, and the bracket simulation average this margin 50/50 with the stats model's. Win probability = Φ(margin / 10.7). Totals, rankings and key battles stay on the stats model.
+`src/ncaab/lineratings.py` fits one rating per team to the closing spreads of games already played: home margin = r_home − r_away + home edge. It uses ridge regression (λ 0.25) toward last season's final line ratings × 0.9, with a 90-day half-life on older games. The site's projections, the matchup page, and the bracket simulation average this margin 50/50 with the stats model's. Win probability = Φ(margin / 10.7). Rankings and key battles stay on the stats model. Totals are blended too (see "Line-fitted totals" below).
 
 Settings were tuned on 2023–24 only, then scored once on 2025–26 (10,739 games, each predicted from data before its day):
 
@@ -230,6 +234,42 @@ Settings were tuned on 2023–24 only, then scored once on 2025–26 (10,739 gam
 - Line ratings alone help mainly in Nov–Dec; from January on the stats model is slightly better. Their misses only partly overlap (correlation 0.37), which is why the average beats both.
 - Φ(margin / 10.7) had the best log loss on 2023–24. On 2025–26 its calibration bins were within 0.9 points of the actual win rates (stats model at 11.4: within 2.1).
 - `ncaab daily` fetches last season's lines once (about 6 API calls), then this season's since the last stored game (about 1 call a run). Without stored lines the site falls back to the stats model alone.
+
+### Line-fitted totals (used for projections)
+
+The same idea, applied to the closing over/under: total = μ + t_home + t_away. One number per team, ridge λ 1 toward last season's final total ratings × 0.5, with a 45-day half-life. The site's projected total (Games page, matchup page) is the 50/50 average of this total and the stats model's. Men only, because there are no women's lines.
+
+Tuned on 2022–23 and 2023–24, then scored once on later seasons. Each game was predicted from lines before its day:
+
+| Season | Games | Stats model | **50/50 average** | Closing total (reference) | Gain in squared error |
+|---|---|---|---|---|---|
+| 2024–25 | 4,868 | 16.67 | **16.60** | 16.27 | 2.2 ± 1.1 |
+| 2025–26 | 5,249 | 17.34 | **17.23** | 16.94 | 3.8 ± 1.1 |
+| 2026–27 (to Dec 14) | 1,504 | 17.30 | **17.09** | 16.71 | 7.5 ± 2.5 |
+
+- The average closes 20–35% of the gap to the closing total. It does not beat the line, so it is a better projection, not a betting edge.
+- The two totals' misses are highly correlated (0.95–0.97), which is why the gain is small.
+- Nearby settings score within 0.01 points (λ 0.25–1, carry-over 0.5–0.9, half-life 45–90 days).
+- Closing totals were not set too high in this data. Games went 0.1–1.3 points over the consensus close each season, and unders won 48–51%. So there is no built-in "under" lean.
+
+### Lopsided games
+
+The ratings are ridge fits, so they compress the extremes. Walk-forward, 2022–23 to 2026–27, the projected favorite beat the projected margin by +0.8 points at 15–20, +1.6 at 20–25 and +2.5 at 25–40 (men). For women the gap was +2.3 at 30–40 and +5.8 at 40+. Favorites of the closing line show no such gap. `src/ncaab/blowout.py` widens the projected margin past a threshold:
+
+    margin' = margin + c × sign(margin) × max(|margin| − k, 0)      men c 0.08, k 8; women c 0.10, k 15
+
+- Tuned on 2022–23 and 2023–24, scored once on 2024–25 to 2026–27. Squared margin error fell in all six season × league cells.
+- In games projected 15+ apart, the error fell from 12.25 to 12.17 (men, 2025–26) and from 13.08 to 12.97 (women, 2025–26). The overall error barely moves (men 2025–26: 11.454 → 11.445).
+- After widening, the bias shrinks in every bin over 20 points and keeps its sign. It still under-corrects at the extremes (women 40+: +2.6).
+- Win chances use the margin before widening. Widening changed test log loss by +0.0001 ± 0.0001, so the tuned 10.7 / 11.4 / 11.8 stay.
+- The bracket simulator uses win chances only, so widening does not change it.
+
+**Tested and not used** (tuned on 2022–23 and 2023–24, tested on 2024–25 to 2026–27):
+
+| Idea | Result |
+|---|---|
+| A separate home-court edge per team | First-half vs second-half correlation 0.03 (men), 0.02 (women): noise |
+| Win-probability spread that grows with pace or with margin size | Log loss change −0.00004 ± 0.00005 (men), +0.00015 ± 0.00014 (women): noise |
 
 ## Women's site (NCAAW)
 
@@ -364,7 +404,7 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 
 | Path | Purpose |
 |---|---|
-| `src/ncaab/schema.sql` | Tables `teams`, `team_games`, `raw_game_teams`, `api_calls`, `ratings`, `rating_fits`, `api_ratings`, `schedule`, `player_games`, `lines`, `odds`, `odds_fetches`; views `d1_team_games`, `team_season_profile` |
+| `src/ncaab/schema.sql` | Tables `teams`, `team_games`, `raw_game_teams`, `api_calls`, `ratings`, `rating_fits`, `api_ratings`, `schedule`, `player_games`, `lines`, `odds`, `odds_fetches`, `pbp_games`, `pbp_team_games`; views `d1_team_games`, `team_season_profile` |
 | `src/ncaab/ratings.py` | Ridge-regression adjusted efficiency and tempo |
 | `src/ncaab/matchup.py` | Game projection, win probability, style flags |
 | `src/ncaab/backtest.py` | Tournament backtest, regular-season holdout, tuning |
@@ -377,12 +417,15 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 | `src/ncaab/pollproj.py` | AP poll projection: voter model, simulation, backtest |
 | `src/ncaab/report.py` | Report card: data checks, accuracy so far, NET and AP comparison |
 | `src/ncaab/tune.py` | Weekly settings search with the acceptance bars |
-| `src/ncaab/lineratings.py` | Ratings fitted to closing lines; the 50/50 projection blend |
+| `src/ncaab/lineratings.py` | Ratings fitted to closing spreads and totals; the 50/50 projection blends |
+| `src/ncaab/blowout.py` | Widens lopsided projected margins |
 | `src/ncaab/bracket.py` | Bracket files, past-bracket rebuild, Monte Carlo simulation |
 | `src/ncaab/profile.py` | Opponent-adjusted stats, team profiles, head-to-head data |
 | `src/ncaab/schedule.py` | Upcoming games: refresh, next meeting, venue |
 | `src/ncaab/players.py` | Player box scores, availability flags, player cards and what each team allows |
 | `src/ncaab/espn.py` | ESPN's unofficial injury feed (fails soft) |
+| `src/ncaab/notes.py` | Reads and checks `injuries.csv` |
+| `src/ncaab/absence.py` | Measures how much missing players move the margin (`ncaab absence`) |
 | `src/ncaab/site.py`, `site_static/` | Static dashboard builder and its front end |
 | `.github/workflows/daily.yml` | Twice-daily update and GitHub Pages deploy |
 | `.github/workflows/tune.yml` | Weekly tuning: proposes settings changes as a branch and an issue |
@@ -392,12 +435,17 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 | `src/ncaab/flatten.py` | API payload to flat row; possession formula |
 | `src/ncaab/ingest.py` | Date-window fetching, upserts, call logging |
 | `src/ncaab/client.py` | Wrapper over the `cbbd` client with retries |
-| `src/ncaab/cli.py` | `init`, `backfill`, `update`, `status`, `ratings`, `compare`, `matchup`, `profile`, `schedule`, `players`, `availability`, `daily`, `site`, `backtest`, `bracket`, `lines`, `market`, `polls`, `report`, `tune` |
-| `data/ncaab.duckdb` | The database (not committed) |
+| `src/ncaab/db.py` | DuckDB connection and schema setup |
+| `src/ncaab/cli.py` | `init`, `backfill`, `update`, `status`, `ratings`, `compare`, `matchup`, `profile`, `schedule`, `players`, `availability`, `absence`, `daily`, `site`, `backtest`, `bracket`, `lines`, `market`, `polls`, `report`, `tune` |
+| `scripts/smoke_site.py` | Headless-browser check of a built site |
+| `docs/pbp_study.md` | Which play-by-play stats are team traits and which are noise |
+| `injuries.csv` | Manual injury notes shown on the dashboard |
+| `data/ncaab.duckdb`, `data/ncaaw.duckdb` | The men's and women's databases (not committed) |
 
 ## Data notes
 
 - **Season labels:** season `2027` means 2026-27.
+- **Database path:** commands use `data/ncaab.duckdb`. Set `NCAAB_DB=data/ncaaw.duckdb` to run `ratings`, `matchup`, `profile` or `backtest` on the women's data.
 - **Rows per game:** `team_games` has two rows per game, one from each team's side. Each row also carries the opponent's box score as `opp_*` columns.
 - **Possessions:** `poss` = `FGA − OREB + TOV + 0.475 × FTA`, averaged over both teams. `api_poss` keeps the API's own estimate for comparison.
 - **Raw data:** `raw_game_teams` keeps the untouched JSON. New metrics can be derived later without spending API calls.
@@ -417,5 +465,6 @@ Browser smoke test of a built site: `uv run --with playwright python scripts/smo
 ## Next steps
 
 1. Better priors: account for returning minutes and transfers, not just last season's rating.
-2. Use player data in scouting reports: name who drives each strength, and adjust projections for missing players.
-3. A bracket page on the dashboard once the field is set.
+2. Use player data in the scout skill: name who drives each strength. The dashboard already does this; `profile --json` and `matchup --json` do not.
+3. Rerun `ncaab absence` later in the season. Projections adjust for missing players only if it finds a reliable effect.
+4. Fill the gaps on the women's site: player pages, availability, shot profile and pace, and the bracket.

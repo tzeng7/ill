@@ -48,3 +48,28 @@ def test_blend_and_fallback():
     assert LR.blend(10.0, 4.0) == 7.0
     assert LR.blend(10.0, None) == 10.0
     assert LR.win_prob(0.0) == 0.5 and LR.win_prob(LR.BLEND_SD) == pytest.approx(0.8413, abs=1e-4)
+
+
+TOT = {1: 6.0, 2: 2.0, 3: -1.0, 4: -7.0}
+
+
+def test_solve_totals_recovers_ratings_and_average():
+    df = schedule().drop(columns="line")
+    df["line"] = [140.0 + TOT[h] + TOT[a] for h, a in zip(df.home_team_id, df.away_team_id)]
+    r, mu = LR.solve_totals(df, date(2027, 1, 7), pd.Series(dtype=float), mu0=130.0, lam=1e-6, half_life=None)
+    # mu and a shift of every rating trade off, so check gaps and predicted totals
+    assert {t: r[t] - r[3] for t in TOT} == pytest.approx({t: v - TOT[3] for t, v in TOT.items()}, abs=0.01)
+    pred = mu + r[df.home_team_id].to_numpy() + r[df.away_team_id].to_numpy()
+    assert pred == pytest.approx(df["line"].to_numpy(), abs=0.02)
+    r0, mu0 = LR.solve_totals(df.iloc[0:0], date(2027, 1, 1), pd.Series({1: 3.0}), mu0=135.0)
+    assert r0.to_dict() == {1: 3.0} and mu0 == 135.0     # no games: the prior
+
+
+def test_line_total_and_blend_total():
+    lf = LR.LineFit(2027, date(2027, 1, 1), pd.Series({1: 5.0, 2: 1.0}), 3.0, 10,
+                    tot=pd.Series({1: 4.0, 2: -2.0}), tot_mu=140.0)
+    assert LR.line_total(lf, 1, 2) == 142.0
+    assert LR.line_total(lf, 1, 99) is None
+    assert LR.line_total(LR.LineFit(2027, date(2027, 1, 1), pd.Series({1: 5.0}), 3.0, 1), 1, 1) is None
+    assert LR.blend_total(150.0, 142.0) == pytest.approx(146.0)
+    assert LR.blend_total(150.0, None) == 150.0
