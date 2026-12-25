@@ -4,9 +4,11 @@ Four parts, each failing soft (a part that cannot run says why):
 
 1. Data checks: duplicate rows, games with one side missing, scores that differ
    between the two sides, and teams with few games.
-2. Accuracy so far: every game day of this season predicted from ratings fit on
-   the days before it (backtest.season_to_date), overall and the last 14 days,
-   plus calibration of the win probabilities.
+2. Accuracy so far: every game day of this season predicted from data through
+   the day before it (backtest.season_to_date), overall and the last 14 days,
+   plus calibration of the win probabilities. This scores the projection the site
+   shows (line ratings blended in, lopsided margins widened), not the stats model
+   alone, and compares it with the closing line on the same games.
 3. Outside rankings: the NCAA NET (ncaa.com) and the latest AP poll (polls table):
    rank correlation, top-25 overlap, and whether each team's D1 game count
    matches NET's record (a completeness check on our data).
@@ -89,25 +91,69 @@ def data_checks(con: duckdb.DuckDBPyConnection, season: int) -> list[dict]:
 
 # --- 2. Accuracy so far ---------------------------------------------------------------
 
-def accuracy(con: duckdb.DuckDBPyConnection, season: int, margin_sd: float, today: date) -> dict:
+def accuracy(con: duckdb.DuckDBPyConnection, season: int, league: str, margin_sd: float, today: date) -> dict:
     from . import backtest as bt
-    p = bt.season_to_date(con, season, end=today - timedelta(days=1), margin_sd=margin_sd)
-    recent = p[pd.to_datetime(p["date"]) >= pd.Timestamp(today - timedelta(days=RECENT_DAYS))]
+    p = bt.season_to_date(con, season, end=today - timedelta(days=1), margin_sd=margin_sd, shown_for=league)
+    p = p.rename(columns={"pred_margin": "stats_margin"}).drop(columns="p_win")
+    p = p.rename(columns={"shown_margin": "pred_margin", "shown_p_win": "p_win"})
+    p = p.merge(closing_lines(con, season), on="game_id", how="left")
+    p["line_margin"] = np.where(p["home_team_id"] == p["team_id"], -p["spread"],
+                                np.where(p["home_team_id"] == p["opponent_id"], p["spread"], np.nan))
+    late = pd.to_datetime(p["date"]) >= pd.Timestamp(today - timedelta(days=RECENT_DAYS))
+    recent = p[late]
     cal = bt.calibration_table(p)
     big = cal[cal["games"] >= 50]
     return {
+        "graded": "shown",        # reports without this key scored the stats model alone
         "from": str(p["date"].min()), "to": str(p["date"].max()),
         "all": _scores(bt.score(p)), "recent": _scores(bt.score(recent)) if len(recent) > 20 else None,
+        "vs_line": vs_line(p), "vs_line_recent": vs_line(recent),
         "calibration": [{"bin": f"{round(r.bin.left * 100, -1):.0f}–{r.bin.right * 100:.0f}%", "games": int(r.games), "predicted": round(float(r.predicted), 3),
                          "actual": round(float(r.actual), 3)} for r in cal.itertuples()],
         "calibration_max_gap": None if big.empty else round(float((big["predicted"] - big["actual"]).abs().max()), 3),
     }
 
 
+def closing_lines(con: duckdb.DuckDBPyConnection, season: int) -> pd.DataFrame:
+    from . import lines
+    return lines.consensus(con, [season])[["game_id", "home_team_id", "spread", "over_under", "swapped"]]
+
+
+def vs_line(p: pd.DataFrame) -> dict | None:
+    """The shown projection, the stats model and the closing line, on games with a line.
+
+    `gap` = our margin RMSE minus the line's (positive: the line is closer), with a
+    standard error from the paired squared errors. `ats` = record against the closing
+    spread when taking the side the projection prefers in every game: wins, losses,
+    pushes. `repaired` = games whose spread was stored with the teams swapped
+    (lineratings.repair). None with 20 games or fewer.
+    """
+    d = p[p["line_margin"].notna()]
+    if len(d) <= 20:
+        return None
+    rmse = lambda e: float(np.sqrt((e ** 2).mean()))
+    ours, line, stats = (d["margin"] - d[c] for c in ("pred_margin", "line_margin", "stats_margin"))
+    diff = ours ** 2 - line ** 2
+    out = {"games": len(d), "rmse": round(rmse(ours), 3), "line_rmse": round(rmse(line), 3),
+           "stats_rmse": round(rmse(stats), 3), "gap": round(rmse(ours) - rmse(line), 3),
+           "gap_se": round(float(diff.std(ddof=1) / np.sqrt(len(d)) / (rmse(ours) + rmse(line))), 3)}
+    f = d[d["line_margin"] != 0]                                # a pick'em has no favorite
+    out["favorite_won"] = round(float(((f["pred_margin"] > 0) == (f["margin"] > 0)).mean()), 4)
+    out["line_favorite_won"] = round(float(((f["line_margin"] > 0) == (f["margin"] > 0)).mean()), 4)
+    side = np.sign(d["pred_margin"] - d["line_margin"]) * np.sign(d["margin"] - d["line_margin"])
+    out["ats"] = [int((side > 0).sum()), int((side < 0).sum()), int((side == 0).sum())]
+    out["repaired"] = int((d["swapped"] > 0).sum())
+    t = d[d["over_under"].notna()]
+    if len(t) > 20:
+        out |= {"total_games": len(t), "total_rmse": round(rmse(t["total"] - t["shown_total"]), 3),
+                "line_total_rmse": round(rmse(t["total"] - t["over_under"]), 3)}
+    return out
+
+
 def _scores(s) -> dict:
     return {"games": s.n, "favorite_won": round(s.accuracy, 4), "log_loss": round(s.log_loss, 4),
             "brier": round(s.brier, 4), "rmse": round(s.rmse, 3), "bias": round(s.bias, 3),
-            "slope": round(s.slope, 3), "best_sd": s.best_sd}
+            "slope": round(s.slope, 3)}
 
 
 # --- 3. Outside rankings ------------------------------------------------------------------
@@ -287,7 +333,7 @@ def run(con: duckdb.DuckDBPyConnection, season: int, league: str, margin_sd: flo
     today = today or date.today()
     rep = {"league": league, "season": season, "run_at": datetime.now(timezone.utc).isoformat(timespec="minutes"),
            "checks": data_checks(con, season)}
-    for name, fn in [("accuracy", lambda: accuracy(con, season, margin_sd, today)),
+    for name, fn in [("accuracy", lambda: accuracy(con, season, league, margin_sd, today)),
                      ("outside", lambda: outside(con, season, league, fetch_net(league) if fetch else None)),
                      ("polls", lambda: poll_scores(con, season))]:
         try:
@@ -317,6 +363,8 @@ def history(con: duckdb.DuckDBPyConnection, season: int, limit: int = 60) -> lis
             "date": str(run_at.date()),
             "rmse": a and a["rmse"], "log_loss": a and a["log_loss"], "favorite_won": a and a["favorite_won"],
             "recent_rmse": (acc.get("recent") or {}).get("rmse") if isinstance(acc, dict) else None,
+            "gap": (acc.get("vs_line") or {}).get("gap") if isinstance(acc, dict) else None,
+            "stats_only": bool(a) and acc.get("graded") != "shown",     # scored before the report graded the blend
             "net_spearman": net and net["spearman"],
             "checks_failed": sum(not c["ok"] for c in r.get("checks", [])),
         }
@@ -340,6 +388,13 @@ def text(rep: dict) -> str:
             r = a["recent"]
             L.append(f"  last {RECENT_DAYS} days, {r['games']} games: favorite won {r['favorite_won']:.1%}, "
                      f"RMSE {r['rmse']:.2f}")
+        for label, v in (("closing line", a.get("vs_line")), (f"closing line, last {RECENT_DAYS} days", a.get("vs_line_recent"))):
+            if v:
+                L.append(f"  vs {label}, {v['games']} games: margin RMSE {v['rmse']:.2f} vs {v['line_rmse']:.2f} "
+                         f"(gap {v['gap']:+.2f} ± {v['gap_se']:.2f}; stats model alone {v['stats_rmse']:.2f}), "
+                         f"favorite won {v['favorite_won']:.1%} vs {v['line_favorite_won']:.1%}, "
+                         f"against the spread {'-'.join(map(str, v['ats']))} ({v['ats'][0] / max(sum(v['ats'][:2]), 1):.1%})"
+                         + (f", total RMSE {v['total_rmse']:.2f} vs {v['line_total_rmse']:.2f}" if "total_rmse" in v else ""))
         if a.get("calibration_max_gap") is not None:
             L.append(f"  calibration: largest gap between predicted and actual win rate {a['calibration_max_gap']:.1%}")
     o = rep.get("outside", {})

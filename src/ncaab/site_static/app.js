@@ -708,6 +708,24 @@ async function renderPolls() {
 }
 
 // ---------- model report ----------
+function lineVerdict(v) {
+  const by = `${Math.abs(v.gap).toFixed(2)} points (± ${(2 * v.gap_se).toFixed(2)})`;
+  if (Math.abs(v.gap) < 2 * v.gap_se) return `Our margin miss and the line's differ by ${by}, too close to call.`;
+  return v.gap > 0 ? `Our margins miss by ${by} more than the line's.` : `Our margins miss by ${by} less than the line's.`;
+}
+
+function atsRow(label, [w, l, push]) {
+  const n = w + l, rate = n ? `${(100 * w / n).toFixed(1)}% ± ${(100 / Math.sqrt(n)).toFixed(1)}` : "–";
+  return h("tr", null, h("td", { class: "l" }, label), h("td", null, w), h("td", null, l), h("td", null, push), h("td", null, rate));
+}
+
+function lineRows(v, when) {
+  const row = (label, a, b) => h("tr", null, h("td", { class: "l" }, label + when), h("td", null, a), h("td", null, b));
+  return [row("Margin RMSE", v.rmse.toFixed(2), v.line_rmse.toFixed(2)),
+    v.total_rmse == null ? "" : row("Total RMSE", v.total_rmse.toFixed(2), v.line_total_rmse.toFixed(2)),
+    row("Favorite won", pct(v.favorite_won), pct(v.line_favorite_won))];
+}
+
 let MODEL;
 async function renderModel() {
   if (MODEL === undefined) MODEL = await fetchOptional("model.json");
@@ -725,7 +743,8 @@ async function renderModel() {
     h("h1", null, "Model report"),
     h("p", { class: "sub" }, `How well the ratings are doing this season, checked with every update (${new Date(R.run_at)
       .toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}). ` +
-      "Every game is predicted from ratings fit only on the days before it."),
+      (A.graded === "shown" ? "Every game gets the projection this site would have shown, using only the days before it."
+        : "Every game is predicted from ratings fit only on the days before it.")),
     all ? h("div", { class: "stat-tiles" }, tile(pct(all.favorite_won), "Favorites won"),
       tile(all.rmse.toFixed(1), "Average margin miss (RMSE)"),
       net ? tile(net.spearman.toFixed(2), "Rank agreement with NET") : "",
@@ -734,6 +753,20 @@ async function renderModel() {
       all ? h("table", null, h("thead", null, h("tr", null, ["Games", "Count", "Favorite won", "Margin RMSE", "Log loss"]
         .map((c, i) => h("th", { class: i ? "" : "l", scope: "col" }, c)))),
         h("tbody", null, accRow(`${A.from} to ${A.to}`, all), recent ? accRow("Last 14 days", recent) : "")) : ""),
+    A.vs_line ? h("section", { class: "scroll" }, h("h2", null, "Compared with the closing line"),
+      h("p", { class: "sub" }, `${A.vs_line.games} games with a betting line. Lower misses are better. ` + lineVerdict(A.vs_line)),
+      h("table", null, h("thead", null, h("tr", null, ["", "Ours", "Closing line"]
+        .map((c, i) => h("th", { class: i ? "" : "l", scope: "col" }, c)))),
+        h("tbody", null, lineRows(A.vs_line, ""), A.vs_line_recent ? lineRows(A.vs_line_recent, ", last 14 days") : ""))) : "",
+    A.vs_line && A.vs_line.ats ? h("section", { class: "scroll" }, h("h2", null, "Against the spread"),
+      h("p", { class: "sub" }, "How often the side our projection prefers beat the closing spread, in every game with a line. " +
+        "At standard −110 odds, breaking even takes 52.4%."),
+      h("table", null, h("thead", null, h("tr", null, ["Games", "Won", "Lost", "Push", "Win rate"]
+        .map((c, i) => h("th", { class: i ? "" : "l", scope: "col" }, c)))),
+        h("tbody", null, atsRow(`${A.from} to ${A.to}`, A.vs_line.ats),
+          A.vs_line_recent ? atsRow("Last 14 days", A.vs_line_recent.ats) : "")),
+      A.vs_line.repaired ? h("p", { class: "muted small" },
+        `${A.vs_line.repaired} ${A.vs_line.repaired === 1 ? "game's spread was" : "games' spreads were"} stored with the teams swapped, and corrected here.`) : "") : "",
     A.calibration ? h("section", { class: "scroll" }, h("h2", null, "Win probabilities"),
       h("p", { class: "sub" }, "When the model gave the favorite a chance in each band, how often the favorite won."),
       h("table", null, h("thead", null, h("tr", null, ["Favorite's chance", "Games", "Predicted", "Won"]
@@ -756,11 +789,14 @@ async function renderModel() {
         h("td", { class: "l" }, c.check), h("td", null, c.value == null ? "–" : String(c.value)),
         h("td", null, c.ok ? "OK" : "Check")))))),
     MODEL.history.length > 1 ? h("section", { class: "scroll" }, h("h2", null, "Trend"),
-      h("table", null, h("thead", null, h("tr", null, ["Date", "Margin RMSE", "Last 14 days", "NET agreement", "Checks failing"]
+      h("table", null, h("thead", null, h("tr", null, ["Date", "Margin RMSE", "Last 14 days", ...(A.vs_line ? ["Behind line"] : []), "NET agreement", "Checks failing"]
         .map((c) => h("th", { scope: "col" }, c)))),
-        h("tbody", null, MODEL.history.slice(-14).reverse().map((x) => h("tr", null, h("td", null, x.date),
+        h("tbody", null, MODEL.history.slice(-14).reverse().map((x) => h("tr", null, h("td", null, x.date + (x.stats_only ? "*" : "")),
           h("td", null, x.rmse == null ? "–" : x.rmse.toFixed(2)), h("td", null, x.recent_rmse == null ? "–" : x.recent_rmse.toFixed(2)),
-          h("td", null, x.net_spearman == null ? "–" : x.net_spearman.toFixed(3)), h("td", null, x.checks_failed)))))) : "",
+          A.vs_line ? h("td", null, x.gap == null ? "–" : signed(x.gap, 2)) : "",
+          h("td", null, x.net_spearman == null ? "–" : x.net_spearman.toFixed(3)), h("td", null, x.checks_failed))))),
+      MODEL.history.slice(-14).some((x) => x.stats_only)
+        ? h("p", { class: "muted small" }, "* Scored the stats model alone. Later rows score the projection shown on the site.") : "") : "",
   );
 }
 

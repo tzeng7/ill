@@ -1,7 +1,7 @@
 """Betting lines from the CollegeBasketballData API.
 
-Used only to test the model against the market (market.py). Lines are not
-shown on the dashboard.
+Used to test the model against the market (market.py), to fit line ratings
+(lineratings.py), and to grade the shown projections (report.py).
 """
 
 from __future__ import annotations
@@ -79,12 +79,25 @@ def planned_calls(seasons: list[int]) -> int:
 
 
 def consensus(con: duckdb.DuckDBPyConnection, seasons: list[int]) -> pd.DataFrame:
-    """One row per game: the mean across sportsbooks of each line, from the home side."""
-    return con.execute(f"""
+    """One row per game: the mean across sportsbooks of each line, from the home side.
+
+    Spreads stored with the teams swapped are turned around first
+    (lineratings.repair); `swapped` counts them.
+    """
+    from ncaab import lineratings
+    fixes = pd.concat([lineratings.repair(con, s, prior=lineratings.prior(con, s)) for s in seasons])
+    fixes = fixes[["game_id", "provider", "swapped", "swapped_open"]]
+    con.register("line_fixes", fixes)
+    try:
+        return con.execute(f"""
         SELECT game_id, any_value(season) AS season, any_value(home_team_id) AS home_team_id,
                any_value(away_team_id) AS away_team_id, count(*) AS books,
-               avg(spread) AS spread, avg(over_under) AS over_under,
-               avg(spread_open) AS spread_open, avg(over_under_open) AS over_under_open
-        FROM lines WHERE season IN ({",".join("?" * len(seasons))})
+               avg(CASE WHEN swapped THEN -spread ELSE spread END) AS spread, avg(over_under) AS over_under,
+               avg(CASE WHEN swapped_open THEN -spread_open ELSE spread_open END) AS spread_open,
+               avg(over_under_open) AS over_under_open,
+               count(*) FILTER (WHERE swapped) AS swapped
+        FROM lines LEFT JOIN line_fixes USING (game_id, provider) WHERE season IN ({",".join("?" * len(seasons))})
         GROUP BY game_id
     """, seasons).df()
+    finally:
+        con.unregister("line_fixes")

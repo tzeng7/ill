@@ -23,7 +23,7 @@ A public dashboard on GitHub Pages, rebuilt twice a day and on every push to `ma
 | Availability | Your injury notes, then rotation players who missed recent games or lost minutes |
 | Bracket | After Selection Sunday: each team's chance to reach each round. Before it: last season's bracket as the model saw it the day before, next to what happened |
 | AP poll | Next week's AP Top 25, projected: each team's likely rank, 80% range, and chance to be top 25, top 10, and No. 1, plus how earlier projections did |
-| Model | The report card: accuracy so far this season, win-probability calibration, agreement with NET and the AP poll, data checks, and the trend |
+| Model | The report card: accuracy of the shown projections so far this season, next to the closing line, win-probability calibration, agreement with NET and the AP poll, data checks, and the trend |
 | Team (click any team) | Rating by week, opponent-adjusted percentiles, shot profile and pace, players to watch, regression watch, rotation with status, upcoming games, recent results |
 
 The Men / Women switch in the header opens the women's copy at `/w/`.
@@ -233,6 +233,7 @@ Settings were tuned on 2023–24 only, then scored once on 2025–26 (10,739 gam
 - The average beats the stats model by 3.4 ± 0.8 in mean squared error (next day), in every phase of the season. It closes about half the gap to the closing line.
 - Line ratings alone help mainly in Nov–Dec; from January on the stats model is slightly better. Their misses only partly overlap (correlation 0.37), which is why the average beats both.
 - Φ(margin / 10.7) had the best log loss on 2023–24. On 2025–26 its calibration bins were within 0.9 points of the actual win rates (stats model at 11.4: within 2.1).
+- **Swapped lines.** Some stored spreads have the two teams the wrong way round, mostly at neutral-site events in November (45–115 games in 2021–22, 2022–23 and 2025–26; a handful in the other seasons). `lineratings.repair` turns a spread around when it is 7+ points from what all the other lines imply for those teams and the flipped number is less than half as far. The bar is 2 points when sportsbooks contradict each other, and 15 at a true home site. It never looks at final scores or the stats model. Check: against final scores, the 2021–22 spreads it flipped missed by about 21 points as stored and 11 after. The tables above were measured before this repair; 2025–26 next-day error for the shown margin moved from 11.408 to about 11.40.
 - `ncaab daily` fetches last season's lines once (about 6 API calls), then this season's since the last stored game (about 1 call a run). Without stored lines the site falls back to the stats model alone.
 
 ### Line-fitted totals (used for projections)
@@ -330,7 +331,8 @@ Each projection the site shows is stored (`poll_projections`) and scored on the 
 **Every update** (`ncaab report`, in the daily job) checks the data and the model, stores the result (`model_reports`), and shows it on the Model page:
 
 - data checks: duplicate rows, games with one side missing, scores that disagree, teams with few games;
-- accuracy so far: every game day predicted from ratings fit on the days before it (`backtest --to-date`), overall and the last 14 days, with calibration;
+- accuracy so far: every game day predicted from data through the day before it, overall and the last 14 days, with calibration. This scores the projection the site shows: line ratings blended in, lopsided margins widened. (`backtest --to-date` still scores the stats model alone.) It does not include the missing-player adjustment on the matchup page;
+- the closing line (men only): margin, total and favorite accuracy of the shown projection and the line on the same games. The gap is our margin RMSE minus the line's, with a standard error. It also gives the record against the closing spread, taking the side the projection prefers in every game. Reports before this comparison was added scored the stats model alone; the trend table marks those days with `*`;
 - outside rankings: rank correlation and top-25 overlap with the NCAA NET (scraped from ncaa.com) and the AP poll, and whether each team's D1 game count matches NET's record;
 - the last AP projection, scored.
 

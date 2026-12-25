@@ -31,7 +31,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from . import ratings
+from . import blowout, lineratings, ratings
 from .matchup import MARGIN_SD
 
 HOLDOUT_CUTOFFS = [(1, 15), (2, 1), (2, 15), (3, 1)]   # (month, day) in the spring
@@ -89,6 +89,32 @@ def predict_games(f: ratings.Fit, games: pd.DataFrame, margin_sd: float = MARGIN
     out["p_win"] = [0.5 * math.erfc(-m / margin_sd / math.sqrt(2)) for m in pred]
     out["won"] = (out["margin"] > 0).astype(int)
     return out
+
+
+def add_shown(p: pd.DataFrame, games: pd.DataFrame, lf: lineratings.LineFit | None, league: str) -> pd.DataFrame:
+    """Add the projection the site shows to `predict_games` output.
+
+    Same steps as site.project (tests hold the two together): the stats margin
+    averaged with the line-rating margin when both teams have one, then widened
+    when lopsided. The win chance uses the margin before widening. Columns:
+    shown_margin, shown_p_win, shown_total, from `team`'s side.
+    """
+    g = games.set_index(["game_id", "team_id"])
+    margin, win, total = [], [], []
+    for r in p.itertuples():
+        site = g.loc[(r.game_id, r.team_id)]
+        flip = not site["neutral_site"] and not site["is_home"]        # line margins are from the home side
+        home, away = (r.opponent_id, r.team_id) if flip else (r.team_id, r.opponent_id)
+        line = lineratings.line_margin(lf, home, away, bool(site["neutral_site"]))
+        if line is None:
+            m, w = r.pred_margin, r.p_win
+        else:
+            m = lineratings.blend(r.pred_margin, -line if flip else line)
+            w = lineratings.win_prob(m)
+        margin.append(blowout.widen(m, league))
+        win.append(w)
+        total.append(lineratings.blend_total(r.pred_total, lineratings.line_total(lf, home, away)))
+    return p.assign(shown_margin=margin, shown_p_win=win, shown_total=total)
 
 
 @dataclass
@@ -192,8 +218,11 @@ def holdout(con: duckdb.DuckDBPyConnection, seasons: list[int], lam: float | Non
 def season_to_date(con: duckdb.DuckDBPyConnection, season: int, start: date | None = None,
                    end: date | None = None, lam: float | None = None,
                    half_life_days: float | None = None, margin_sd: float = MARGIN_SD,
-                   prior_regress: float | None = None) -> pd.DataFrame:
+                   prior_regress: float | None = None, shown_for: str | None = None) -> pd.DataFrame:
     """Predict each game day's games from ratings fit on the days before it.
+
+    With `shown_for` ("men" or "women"), also add the projection that league's site
+    shows (`add_shown`), using line ratings fit on the lines of earlier days only.
 
     Days are UTC dates, as in `ratings.load_games`. `start` defaults to 14 days
     after the season's first game (earlier fits rest almost entirely on the
@@ -209,13 +238,18 @@ def season_to_date(con: duckdb.DuckDBPyConnection, season: int, start: date | No
     start = start or days.min() + timedelta(days=14)
     end = end or days.max()
     prior = ratings.preseason_prior(con, season) if prior_regress else None
+    line_prior = lineratings.prior(con, season) if shown_for else None
     out = []
     for d in sorted(set(days[(days >= start) & (days <= end)])):
         if not (days < d).any():
             continue                                  # nothing to fit on yet
         f = ratings.fit(con, season, as_of=d - timedelta(days=1), lam=lam,
                         half_life_days=half_life_days, prior_regress=prior_regress, prior=prior)
-        out.append(predict_games(f, games[days == d], margin_sd))
+        p = predict_games(f, games[days == d], margin_sd)
+        if shown_for:
+            lf = lineratings.fit(con, season, d - timedelta(days=1), start=line_prior)
+            p = add_shown(p, games[days == d], lf, shown_for)
+        out.append(p)
     if not out:
         raise ValueError(f"no games to predict for season {season} between {start} and {end}")
     return pd.concat(out, ignore_index=True)

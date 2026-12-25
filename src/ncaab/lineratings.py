@@ -37,6 +37,13 @@ REGRESS = 0.9       # share of last season's final rating carried into the new s
 WEIGHT = 0.5        # weight of the line ratings in the blended margin
 BLEND_SD = 10.7     # win probability = Phi(blended margin / BLEND_SD); best log loss on 2023-24
 
+# Swapped lines. At a neutral site "home" is arbitrary, and some stored spreads have the two
+# teams the wrong way round. See `repair`.
+SWAP_GAP = 7.0        # points from what the other lines imply, to call a lone line swapped
+SWAP_GAP_CONFLICT = 2.0   # the same, when sportsbooks (or a book's own moneyline) contradict each other
+SWAP_GAP_HOME = 15.0  # at a true home site, where a swap is rare: only when it is unmistakable
+CONFLICT = 5.0        # books on opposite sides, this far apart, contradict each other
+
 TOT_LAM = 1.0         # ridge penalty for total ratings; 0.25-1 all within 0.002 points
 TOT_MU_LAM = 2.0      # weak pull of the league-average total toward last season's
 TOT_HALF_LIFE = 45    # days; 45 beat 90 days and no decay by 0.005-0.010 points
@@ -55,11 +62,24 @@ class LineFit:
     tot_mu: float | None = None     # total of a game between two average teams
 
 
-def games(con: duckdb.DuckDBPyConnection, season: int, as_of: date | None = None) -> pd.DataFrame:
-    """Played D1 games with a closing spread, from the home side."""
+def repair(con: duckdb.DuckDBPyConnection, season: int, as_of: date | None = None,
+           prior: pd.Series | None = None) -> pd.DataFrame:
+    """Closing spreads by sportsbook, from the home side, with swapped ones turned around.
+
+    A line is called swapped when it is far from the margin the other
+    lines imply for these two teams (line ratings fitted to all of them) and the same
+    number for the other team is less than half as far. Only lines are used: no final
+    scores and no stats model, so grading against repaired lines stays fair. "Far" is
+    much farther at a true home site than at a neutral one. With `as_of`, nothing after
+    that day is used.
+
+    Columns: game_id, provider, home_team_id, away_team_id, date, neutral_site,
+    line, line_open (both + = home favored), swapped, swapped_open.
+    """
     q = """
-        SELECT l.game_id, l.home_team_id, l.away_team_id, g.start_date::DATE AS date,
-               g.neutral_site, -avg(l.spread) AS line
+        SELECT l.game_id, l.provider, l.home_team_id, l.away_team_id, g.start_date::DATE AS date,
+               g.neutral_site, -l.spread AS line, -l.spread_open AS line_open,
+               l.away_moneyline - l.home_moneyline AS ml
         FROM lines l
         JOIN d1_team_games g ON g.game_id = l.game_id AND g.team_id = l.home_team_id
         WHERE l.season = ? AND l.spread IS NOT NULL AND l.away_team_id = g.opponent_id
@@ -68,8 +88,47 @@ def games(con: duckdb.DuckDBPyConnection, season: int, as_of: date | None = None
     if as_of is not None:
         q += " AND g.start_date::DATE <= ?"
         params.append(as_of)
-    q += " GROUP BY ALL"
-    return con.execute(q, params).df()
+    b = con.execute(q + " ORDER BY l.game_id, l.provider", params).df()
+    b["swapped"] = b["swapped_open"] = False
+    neutral = b["neutral_site"].astype(bool).to_numpy()
+    if b.empty:
+        return b
+    raw = b["line"].to_numpy(dtype=float)
+    by_game = b.groupby("game_id")["line"]
+    lo, hi = by_game.transform("min").to_numpy(), by_game.transform("max").to_numpy()
+    ml = b["ml"].fillna(0).to_numpy()
+    conflict = ((lo * hi < 0) & (hi - lo >= CONFLICT)) | ((ml * raw < 0) & (np.abs(raw) >= 3))
+    need = np.where(~neutral, SWAP_GAP_HOME, np.where(conflict, SWAP_GAP_CONFLICT, SWAP_GAP))
+    p = pd.Series(dtype=float) if prior is None else prior
+    swap = np.zeros(len(b), dtype=bool)
+    for _ in range(5):                       # the first fits still contain the swapped lines
+        r, hca = solve(_by_game(b), b["date"].max(), p, half_life=None)
+        implied = (r.reindex(b["home_team_id"]).to_numpy() - r.reindex(b["away_team_id"]).to_numpy()
+                   + np.where(neutral, 0.0, hca))
+        off, off_flipped = np.abs(raw - implied), np.abs(-raw - implied)
+        new = (off >= need) & (off_flipped < off / 2)
+        b["line"] = np.where(new, -raw, raw)
+        if (new == swap).all():
+            break
+        swap = new
+    b["swapped"] = new
+    # The opener can be swapped when the close is not, and the reverse: match it to the repaired close.
+    op, close = b["line_open"].to_numpy(dtype=float), b["line"].to_numpy()
+    b["swapped_open"] = (np.abs(op - close) >= np.where(neutral, CONFLICT, SWAP_GAP_HOME)) & (np.abs(-op - close) < np.abs(op - close) / 2)
+    b["line_open"] = np.where(b["swapped_open"], -op, op)
+    return b
+
+
+def _by_game(b: pd.DataFrame) -> pd.DataFrame:
+    """One row per game: the mean line across sportsbooks."""
+    return b.groupby(["game_id", "home_team_id", "away_team_id", "date", "neutral_site"],
+                     as_index=False)["line"].mean()
+
+
+def games(con: duckdb.DuckDBPyConnection, season: int, as_of: date | None = None,
+          prior: pd.Series | None = None) -> pd.DataFrame:
+    """Played D1 games with a closing spread, from the home side, swapped lines repaired."""
+    return _by_game(repair(con, season, as_of, prior))
 
 
 def solve(df: pd.DataFrame, as_of: date, prior: pd.Series, lam: float = LAM,
@@ -113,8 +172,8 @@ def prior(con: duckdb.DuckDBPyConnection, season: int) -> pd.Series:
 def fit(con: duckdb.DuckDBPyConnection, season: int, as_of: date,
         start: pd.Series | None = None) -> LineFit | None:
     """Line ratings from games through `as_of`. None when no lines are stored at all."""
-    df = games(con, season, as_of)
     p = prior(con, season) if start is None else start
+    df = games(con, season, as_of, p)
     if df.empty and p.empty:
         return None
     r, hca = solve(df, as_of, p)
