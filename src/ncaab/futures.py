@@ -32,7 +32,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from . import kalshi, lineratings, matchup, pollproj, ratings
+from . import futures_why, kalshi, lineratings, matchup, pollproj, ratings
 
 N_SIMS = 20_000
 CONFS = list(kalshi.CONF_SERIES)
@@ -573,9 +573,38 @@ def page(con: duckdb.DuckDBPyConnection, season: int) -> dict | None:
         markets.append({"key": event, "kind": kind, "label": _label(kind, n, conf), "n": n, "conf": conf,
                         "date": None if pd.isna(g["target_date"].iloc[0]) else str(pd.Timestamp(g["target_date"].iloc[0]).date()),
                         "teams": rows_})
+    try:
+        _add_reasons(con, season, last, markets, names)
+    except Exception as e:                                   # the prices still show without them
+        print(f"warning: no reasons for the futures values ({type(e).__name__}: {e})")
     markets.sort(key=lambda m: (order[m["kind"]], m["n"] or 0, CONFS.index(m["conf"]) if m["conf"] in CONFS else 0))
     return {"season": season, "quoted_at": None if last is None else last.isoformat(timespec="minutes") + "+00:00",
             "min_edge": MIN_EDGE, "max_spread": MAX_SPREAD, "markets": markets, "evals": ev}
+
+
+def _add_reasons(con: duckdb.DuckDBPyConnection, season: int, when: datetime, markets: list[dict],
+                 names: dict[int, str]) -> None:
+    """Add `why` and `caution` to every listed value."""
+    weeks, fits, confs = {}, None, {}
+    for m in markets:
+        for t in (t for t in m["teams"] if t["value"]):
+            if m["kind"] in ("top", "rank"):
+                if m["date"] not in weeks:
+                    weeks[m["date"]] = futures_why.this_week(con, season, date.fromisoformat(m["date"]), when, names)
+                w = weeks[m["date"]]
+                if w is not None:
+                    t.update(futures_why.poll_reason(w, t["id"], m["kind"], m["n"], t["side"], t["price"]))
+                continue
+            if m["conf"] not in confs:
+                fits = fits or fit_both(con, season, matchup.latest_as_of(con, season))
+                st = strengths(con, season, m["conf"], matchup.latest_as_of(con, season), fits)
+                g = con.execute("""SELECT home_team_id, away_team_id FROM schedule
+                                   WHERE season = ? AND start_date > ? AND start_date < ? AND NOT coalesce(neutral_site, false)
+                                     AND coalesce(status, '') NOT IN ('STATUS_CANCELED', 'STATUS_POSTPONED', 'canceled', 'postponed')""",
+                                [season, when, datetime(season, 3, 31)]).df()
+                confs[m["conf"]] = st, g
+            st, g = confs[m["conf"]]
+            t.update(futures_why.conf_reason(st, g, t["id"], m["kind"], t["side"], t["lo"], t["hi"], t["price"]))
 
 
 def _verdict(a: dict) -> str:

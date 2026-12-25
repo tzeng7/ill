@@ -841,12 +841,13 @@ function futuresTable(rows, withMarket) {
   const head = ["Team", ...(withMarket ? ["Market"] : []), "Our chance", "Range", "Yes bid / ask", "Better side", "Value"];
   return h("div", { class: "scroll" }, h("table", { class: "futures" + (withMarket ? " all" : "") },
     h("thead", null, h("tr", null, head.map((c, i) => h("th", { class: i === 0 || (withMarket && i === 1) ? "l" : "", scope: "col" }, c)))),
-    h("tbody", null, rows.map(({ t, m }) => h("tr", null, h("td", { class: "l" }, teamLink(t.id, t.team)),
+    h("tbody", null, rows.flatMap(({ t, m }) => [h("tr", { class: withMarket && t.why ? "has-why" : "" }, h("td", { class: "l" }, teamLink(t.id, t.team)),
       withMarket ? h("td", { class: "l" }, m.label) : "", h("td", null, h("b", null, chance(t.p))),
       h("td", { class: "muted" }, chance(t.lo) === chance(t.hi) ? chance(t.lo) : `${chance(t.lo)}–${chance(t.hi)}`),
       h("td", null, `${cents(t.bid)} / ${cents(t.ask)}`),
       h("td", null, t.edge > 0 ? `${t.side} at ${cents(t.price)}` : "–"),
-      h("td", { class: t.value ? "up" : "muted" }, t.edge == null ? "–" : t.value ? h("b", null, signed(t.edge * 100, 1) + "¢") : signed(t.edge * 100, 1) + "¢"))))));
+      h("td", { class: t.value ? "up" : "muted" }, t.edge == null ? "–" : t.value ? h("b", null, signed(t.edge * 100, 1) + "¢") : signed(t.edge * 100, 1) + "¢")),
+      ...(withMarket && t.why ? [h("tr", { class: "why" }, h("td", { colspan: head.length }, t.why, t.caution ? h("b", null, " " + t.caution) : ""))] : [])]))));
 }
 
 async function renderFutures() {
@@ -871,7 +872,7 @@ async function renderFutures() {
         "A miss is the average squared gap between the chance and the result (Brier score; lower is better). " +
         `A paper bet buys one $1 contract the first time its value reaches ${cents(F.min_edge)}, at the asking price plus the fee.`))),
     M.length ? h("section", null, h("h2", null, "Largest values"),
-      h("p", { class: "sub" }, `Expected profit per $1 contract after Kalshi's fee, if our chance is right. Listed when it is at least ${cents(F.min_edge)} and stays above zero in every version of our model (polls have only one). Doubt the largest ones most: check for news our model does not see, such as an injury.`),
+      h("p", { class: "sub" }, `Expected profit per $1 contract after Kalshi's fee, if our chance is right. Listed when it is at least ${cents(F.min_edge)} and stays above zero in every version of our model (polls have only one). Doubt the largest ones most: check for news our model does not see, such as an injury. Values in one market often win or lose together.`),
       best.length ? futuresTable(best.slice(0, 15), true) : h("p", null, "No contract qualifies at these prices.")) : "",
     M.length ? h("section", null, h("h2", null, "All markets"), h("div", { class: "filters" }, pick), box,
       h("p", { class: "muted small" }, "Range: the lowest and highest chance when team strength comes from our stats ratings, betting-line ratings, both, or CollegeBasketballData's ratings. " +

@@ -135,6 +135,8 @@ table.bracket td { color: var(--ink-2); }
   table.futures:not(.all) :is(th, td):is(:nth-child(3), :nth-child(4)), table.futures.all :is(th, td):is(:nth-child(4), :nth-child(5)),
   table.bracket :is(th, td):is(:nth-child(3), :nth-child(4)) { display: none; }
 }
+table.futures tr.has-why td { border-bottom: 0; }
+table.futures tr.why td { text-align: left; white-space: normal; color: var(--ink-2); font-size: 13px; line-height: 1.5; padding-top: 0; padding-bottom: 12px; }
 /* Phones: long team and market names wrap, so the value stays on screen. */
 @media (max-width: 600px) { table.futures td.l, table.futures th { white-space: normal; } table.futures :is(th, td) { padding: 6px 5px; } table.futures.all { font-size: 13px; } table.futures.all td:nth-child(6) { white-space: normal; } }
 /* Phones: the nav gets its own full-width row and scrolls sideways if it still doesn't fit. */
