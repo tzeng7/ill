@@ -209,3 +209,27 @@ def test_women_build_uses_its_own_spread_and_label(con, tmp_path):
     z = p_m["margin"] / 20.0                                # wider spread: closer to a coin flip
     assert p_w["home_win"] == pytest.approx(0.5 * (1 + __import__("math").erf(z / 2 ** 0.5)), abs=0.0006)
     assert abs(p_w["home_win"] - 0.5) < abs(p_m["home_win"] - 0.5)
+
+
+def test_recaps_are_built_and_linked_from_team_results(con, tmp_path):
+    from ncaab import pbp, recap
+    from .test_recap import AWAY, HOME, game as espn_game
+    home, away, start = con.execute("""SELECT team_id, opponent_id, start_date FROM team_games
+        WHERE season = 2027 AND is_home AND NOT neutral_site ORDER BY start_date DESC LIMIT 1""").fetchone()
+    con.execute("INSERT INTO teams VALUES (2027, ?, 'Alpha', 'ALP', 'C'), (2027, ?, 'Beta', 'BET', 'C')", [away, home])
+    g = espn_game()
+    g["header"]["competitions"][0]["date"] = start.isoformat() + "Z"
+    con.execute("""INSERT INTO lines (game_id, provider, season, start_date, home_team_id, away_team_id, spread)
+                   VALUES (1, 'x', 2027, ?, ?, ?, -4.5)""", [start, home, away])
+    head, rows = pbp._rows(g, 2027, start.date())
+    pbp.store(con, [head, {**head, "espn_game_id": "bad"}], rows)
+    recap.store(con, [("9", recap.extract(g)), ("bad", {"id": "bad", "teams": [], "shots": []})])
+    out, summary, strict = build(con, tmp_path)
+    assert (summary["recaps"], summary["recaps_failed"]) == (1, ["bad"])      # one bad game does not stop the site
+    row, = strict(out / "recaps.json")
+    assert row["id"] == "9" and [t["id"] for t in row["teams"]] == [away, home]
+    r = strict(out / "recaps" / "9.json")
+    assert r["line"] == -4.5 and r["complete"] and r["teams"][1]["takeaways"]
+    assert sum(p["pts"] for p in r["sources"]) == pytest.approx(4)
+    linked = [x for x in strict(out / "teams" / f"{home}.json")["results"] if x["recap"]]
+    assert [(x["opp_id"], x["recap"]) for x in linked] == [(away, "9")]

@@ -2,7 +2,7 @@
   color-scheme: light;
   --surface: #ffffff; --page: #f9f9f9; --ink: #191919; --ink-2: #666666;
   --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11, 11, 11, 0.10);
-  --s1: #257de0; --s1-wash: #cce3fd; --ctx: #c9c9c9; --up: #006c10;
+  --s1: #257de0; --s1-wash: #cce3fd; --s2: #f47230; --s2-wash: #fddccb; --ctx: #c9c9c9; --up: #006c10;
   --critical: #dc3c3d; --serious: #f18a59; --warning: #fbb315;
   --font: system-ui, -apple-system, "Segoe UI", sans-serif;
 }
@@ -11,7 +11,7 @@
     color-scheme: dark;
     --surface: #191919; --page: #0b0b0b; --ink: #efefef; --ink-2: #9c9c9c;
     --grid: #303030; --axis: #474747; --border: rgba(255, 255, 255, 0.10);
-    --s1: #338ced; --s1-wash: #0e3d7e; --ctx: #4a4a4a; --up: #53c556;
+    --s1: #338ced; --s1-wash: #0e3d7e; --s2: #e76624; --s2-wash: #6b2c0c; --ctx: #4a4a4a; --up: #53c556;
   }
 }
 * { box-sizing: border-box; }
@@ -152,3 +152,42 @@ ul.players li:first-child { border-top: 0; padding-top: 0; }
 ul.players li > div + div { margin-top: 2px; }
 ul.players .proj { font-weight: 600; }
 h3 { font-size: 1rem; margin: 0 0 8px; }
+
+/* Recaps. The away team is orange (--s2) and the home team blue (--s1) in every chart. */
+.away { --tc: var(--s2); --tw: var(--s2-wash); } .home { --tc: var(--s1); --tw: var(--s1-wash); }
+.key { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--tc); margin-right: 7px; }
+.recap-row { display: grid; grid-template-columns: 230px 1fr; gap: 4px 20px; padding: 12px 4px; border-bottom: 1px solid var(--grid); color: inherit; }
+.recap-row:last-child { border-bottom: 0; }
+.recap-row:hover { background: var(--page); text-decoration: none; }
+.recap-row .score div { display: flex; justify-content: space-between; gap: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.recap-row .score .won { color: var(--ink); font-weight: 600; }
+.final { width: auto; margin: 6px 0 12px; }
+.final td, .final th { padding: 5px 12px; }
+.final td:first-child, .final th:first-child { padding-left: 0; }
+.final td:last-child { font-size: 22px; font-weight: 650; }
+.lede { font-size: 17px; max-width: 70ch; margin: 0 0 18px; }
+.story { max-width: 74ch; } .story p:not(.small) { font-size: 16px; line-height: 1.6; margin: 0 0 6px; } .story h2 { margin: 18px 0 4px; } .story h2:first-child { margin-top: 0; }
+.src { display: grid; grid-template-columns: 150px 1fr 150px; gap: 8px 14px; align-items: center; max-width: 820px; }
+.src .bar { position: relative; height: 16px; }
+.src .bar::before { content: ""; position: absolute; left: 50%; top: -4px; bottom: -4px; width: 1px; background: var(--axis); }
+.src .bar span { position: absolute; top: 0; bottom: 0; background: var(--tc); }
+.src .away.bar span { right: 50%; border-radius: 4px 0 0 4px; } .src .home.bar span { left: 50%; border-radius: 0 4px 4px 0; }
+.src .v { font-variant-numeric: tabular-nums; }
+ul.take { list-style: none; margin: 0; padding: 0; }
+ul.take li { display: grid; grid-template-columns: 18px 1fr; gap: 8px; padding: 8px 0; border-top: 1px solid var(--grid); }
+ul.take li:first-child { border-top: 0; }
+ul.take .m { font-weight: 700; color: var(--ink-2); } ul.take .m.good { color: var(--up); } ul.take .m.bad { color: var(--critical); }
+.chart .court { fill: none; stroke: var(--axis); stroke-width: .18; }
+.chart .made { fill: var(--tc); stroke: var(--surface); stroke-width: .15; }
+.chart .miss { fill: var(--surface); fill-opacity: .6; stroke: var(--tc); stroke-width: .26; }
+.chart .shot.hot { stroke: var(--ink); stroke-width: .4; }
+.chart .area { fill: var(--tc); fill-opacity: .22; } .chart .mline { fill: none; stroke: var(--ink); stroke-width: 1.5; stroke-linejoin: round; }
+.chart .band { fill: var(--tc); fill-opacity: .14; }
+.shot-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
+.shot-head h3 { margin: 0; }
+@media (max-width: 600px) {
+  .recap-row { grid-template-columns: 1fr; }
+  .src { grid-template-columns: 96px 1fr 74px; gap: 8px; font-size: 13px; }
+  table.boxscore { font-size: 13px; } table.boxscore :is(th, td) { padding: 6px 5px; }
+  table.wraps :is(th, td) { padding: 6px 5px; } table.wraps :is(th, td.l) { white-space: normal; }
+}

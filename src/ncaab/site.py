@@ -7,6 +7,8 @@ writes:
     site/index.html, app.js, style.css    copied from site_static/
     site/data.json                        ratings, upcoming games, availability
     site/futures.json                     Kalshi prices next to our chances, and the evals
+    site/recaps.json                      finished games: score and one-line story
+    site/recaps/<espn_id>.json            one game's recap: shots, flow, takeaways
     site/teams/<team_id>.json             one team's profile, history, games, rotation
 
 Everything is computed from the local database: building costs no API calls.
@@ -25,7 +27,7 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
-from . import blowout, espn, futures, ingest, lineratings, notes, odds, pbp, players, profile, ratings, schedule
+from . import blowout, espn, futures, ingest, lineratings, notes, odds, pbp, players, profile, ratings, recap, schedule
 from .matchup import MARGIN_SD, Side, latest_as_of, predict
 
 POWER_CONFS = ["ACC", "Big Ten", "Big 12", "SEC", "Big East"]
@@ -404,6 +406,24 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
     if fp is not None:
         _write(out / "futures.json", fp)
 
+    # Recaps of finished games (ESPN play-by-play). A game's file is only written when stored.
+    rc_index, rc_pages, rc_failed = recap.pages(con, season, as_of, table, mus, rt, fit)
+    recap_of: dict[int, list[tuple[date, int | None, str]]] = {}      # team -> (day, opponent or None, game)
+    if rc_index:
+        for g in rc_index:
+            g["power"] = any(t["id"] in rt.index and rt.at[t["id"], "conference"] in POWER_CONFS for t in g["teams"])
+            for t, o in (g["teams"], g["teams"][::-1]):
+                recap_of.setdefault(t["id"], []).append((g["date"], o["id"], g["id"]))
+        _write(out / "recaps.json", rc_index)
+        for gid, r in rc_pages.items():
+            _write(out / "recaps" / f"{gid}.json", r)
+
+    def recap_id(a: int, b: int, day: date) -> str | None:
+        # Our dates are UTC and ESPN's are US Eastern, so ours can be a day later.
+        # A non-D1 opponent has no id in a recap.
+        opp = b if b in rt.index else None
+        return next((gid for d, o, gid in recap_of.get(a, []) if o == opp and 0 <= (day - d).days <= 1), None)
+
     hist_by = {k: g.sort_values("as_of") for k, g in hist.groupby("team_id")}
     avg_poss = dict(con.execute("SELECT team_id, avg(poss) FROM d1_team_games WHERE season = ? "
                                 "AND start_date::DATE <= ? GROUP BY 1", [season, as_of]).fetchall())
@@ -435,7 +455,8 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
             res.append({"date": pd.Timestamp(g.date).date(), "opp": g.opponent, "opp_id": g.opponent_id,
                         "opp_rank": int(rt.loc[g.opponent_id, "rank"]) if g.opponent_id in rt.index else None,
                         "site": "N" if g.neutral_site else ("H" if g.is_home else "A"),
-                        "pts": g.pts, "opp_pts": g.opp_pts})
+                        "pts": g.pts, "opp_pts": g.opp_pts,
+                        "recap": recap_id(tid, g.opponent_id, pd.Timestamp(g.date).date())})
         h = hist_by.get(tid)
         cards = [{**k, "status": status.get(k["athlete_id"]),
                   **({"note_status": nt["status"], "note": nt["note"]}
@@ -454,6 +475,7 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
             "bracket": None if bk is None else f"{bk['mode']} {bk['season']}",
             "poll_projection": None if pp is None else f"after week {pp['week']}",
             "model_report": mp is not None,
+            "recaps": len(rc_index), "recaps_failed": rc_failed,
             "futures": 0 if fp is None else len(fp["markets"]),
             "notes_unmatched": [f"{n['team']}: {n['player']}" for n in note_rows if not n["found"]],
             "odds": odds_status, "odds_matched": len(odds_by), "odds_unmatched": odds_missed,

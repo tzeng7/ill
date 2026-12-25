@@ -19,6 +19,7 @@ A public dashboard on GitHub Pages, rebuilt twice a day and on every push to `ma
 |---|---|
 | Ratings | Every D1 team: AdjEM, AdjO, AdjD, tempo, schedule strength, 7-day rank change, availability flags; an offense-vs-defense chart |
 | Games | The next 7 days, projected at the real venue: score, spread, win probability, who is missing, and Pinnacle's line when posted |
+| Recaps | Every finished game: a written recap, where the margin came from, game flow, a shot chart per team, takeaways for each team, team stats and box scores (men only) |
 | Matchup | Any two teams: projection at their next meeting's venue (or one you pick), Pinnacle's spread, total and moneyline next to the model's, each team's strengths and weaknesses, the key battles, the style matchup, players to watch on each side, and who is missing. Every game row links here |
 | Availability | Your injury notes, then rotation players who missed recent games or lost minutes |
 | Bracket | After Selection Sunday: each team's chance to reach each round. Before it: last season's bracket as the model saw it the day before, next to what happened |
@@ -32,7 +33,7 @@ The Men / Women switch in the header opens the women's copy at `/w/`.
 Each run does this:
 
 1. Runs the tests, then restores the database from the Actions cache.
-2. `uv run ncaab daily`: fetches games, player box scores and betting lines since the last stored game (2-day overlap), fetches ESPN play-by-play since the last stored day, refits the ratings, and refreshes the schedule when it is over 3 days old. About 3 API calls a run, plus 5 for a schedule refresh (and, once, 6 for last season's lines and 24 for its box scores). On the first run (empty cache) it also loads last season: about 45 calls. Play-by-play uses ESPN, not the API quota.
+2. `uv run ncaab daily`: fetches games, player box scores and betting lines since the last stored game (2-day overlap), fetches ESPN play-by-play since the last stored day, refits the ratings, and refreshes the schedule when it is over 3 days old. About 3 API calls a run, plus 5 for a schedule refresh (and, once, 6 for last season's lines and 24 for its box scores). On the first run (empty cache) it also loads last season: about 45 calls. Play-by-play uses ESPN, not the API quota. Games stored before recaps existed are fetched from ESPN once more, newest first, within the same 15-minute limit, so the first runs take longer.
 3. Saves the database back to the cache.
 4. `uv run ncaab daily --women`: rebuilds the women's database from the sportsdataverse files (no API calls, not cached). This step may fail without stopping the run.
 5. `uv run ncaab site --out site`: builds the static site. It makes no CBBD API calls. It does fetch Pinnacle's lines and ESPN's injury feed, and both fail soft. A bad row in `injuries.csv` or `brackets/<season>.csv` stops the run here.
@@ -387,6 +388,42 @@ The win-probability spread is re-checked the same way. A passing change is pushe
 
 The poll model needs no tuning job: it is refit from all stored polls on every update.
 
+## Game recaps
+
+`src/ncaab/recap.py` turns each ESPN game summary into a recap page (`#/recap/<ESPN game id>`). Open one from the Recaps tab or from a score on a team page. The text is computed from the numbers; no language model writes it.
+
+**Where the margin came from.** The final margin splits exactly into points from five sources, plus a small remainder:
+
+| Source | Points for one team (c = both teams' field-goal points per shot in this game) |
+|---|---|
+| Shot quality | expected points of its shots − c × FGA |
+| Shot making | field-goal points − expected points |
+| Turnovers | −c × turnovers |
+| Offensive rebounds | +c × offensive rebounds |
+| Free throws | FTM − 0.475 × c × FTA |
+| Extra possessions | +c × possessions (each team's own estimate) |
+
+A shot's expected points are this season's D1 average for its zone. It knows the location only: not the defender, the shooter, or the clock. When fewer than 90% of a team's shots have a location, shot quality and shot making are shown as one number.
+
+**Written recap.** `src/ncaab/writeup.py` writes it, in this order: the swings of the lead and who scored in them; efficiency against expectation, scoring chances and where the points came from; each team's top-60 and bottom-60 national traits and whether they showed; pace; each team's players, with halves, absences and foul trouble; and what the margin would be with both teams shooting as expected. A sentence appears only when its condition holds. An absence means a regular (20 or more minutes a game) who played in one of the last three games did not play; the data does not say why.
+
+**Shooting swings.** About 11% of a one-game gap in shooting from a team's earlier average was still there in its next game (2,487 team-games, 2026-27). Turnovers (12%), offensive rebounds (11%) and free throw rate (15%) carried over about as little.
+
+**Checked against published writers.** The rules were designed on 12 games. They were then scored on 8 other games. Two judges read each version without knowing there was another, and marked which of the 114 points made by writers (SI, AP, Field Level Media, Fox, AJC and others) it also makes. Points our data cannot show, such as schemes and quotes, are left out.
+
+| Page | Writers' points covered | Covered or partly | Main points covered |
+|---|---|---|---|
+| Without the write-up | 35% / 31% | 67% / 67% | 44% / 44% |
+| With the write-up | 61% / 60% | 81% / 83% | 70% / 67% |
+
+The judges also listed misleading lines. Those were fixed afterwards, so the text on the site differs a little from the text that was scored.
+
+**Takeaways.** Each rate is compared with what this offense should do against this defense on opponent-adjusted season numbers. A rate is listed when the gap is at least one usual game-to-game spread. The season numbers are today's and include the game itself, so a recap can change slightly as the season goes on.
+
+**Game order.** ESPN numbers a corrected play when it was entered, not when it happened, and the score printed on a play can lag. Recaps order plays by the game clock and add up each play's points. When the total misses the final score, the page says so.
+
+The compact data behind each recap is in `pbp_recaps` (about 10 KB a game). Raise `VERSION` in `recap.py` when `extract()` changes; the daily run then fetches the season again.
+
 ## Shot profile and pace (ESPN play-by-play)
 
 `src/ncaab/pbp.py` reads ESPN's public play-by-play (no key, no CBBD calls) and keeps per-team counts for each game. Team pages show a **shot profile and pace** table; the matchup page shows a **style matchup** (each offense's habits against what the other defense allows, with 70+ point percentile gaps marked "clash").
@@ -446,13 +483,15 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 
 | Path | Purpose |
 |---|---|
-| `src/ncaab/schema.sql` | Tables `teams`, `team_games`, `raw_game_teams`, `api_calls`, `ratings`, `rating_fits`, `api_ratings`, `schedule`, `player_games`, `lines`, `odds`, `odds_fetches`, `pbp_games`, `pbp_team_games`; views `d1_team_games`, `team_season_profile` |
+| `src/ncaab/schema.sql` | Tables `teams`, `team_games`, `raw_game_teams`, `api_calls`, `ratings`, `rating_fits`, `api_ratings`, `schedule`, `player_games`, `lines`, `odds`, `odds_fetches`, `pbp_games`, `pbp_team_games`, `pbp_recaps`; views `d1_team_games`, `team_season_profile` |
 | `src/ncaab/ratings.py` | Ridge-regression adjusted efficiency and tempo |
 | `src/ncaab/matchup.py` | Game projection, win probability, style flags |
 | `src/ncaab/backtest.py` | Tournament backtest, regular-season holdout, tuning |
 | `src/ncaab/lines.py`, `market.py` | Past betting lines; the model tested against them |
 | `src/ncaab/odds.py` | Current Pinnacle lines for the dashboard |
 | `src/ncaab/pbp.py` | ESPN play-by-play: shot locations, pace, transition per team |
+| `src/ncaab/recap.py` | Recaps of finished games: margin split, game flow, takeaways |
+| `src/ncaab/writeup.py` | The paragraphs of a recap |
 | `src/ncaab/women.py` | Women's games and schedule from the sportsdataverse files |
 | `src/ncaab/settings.json`, `settings.py` | Tunable rating settings per league (ridge, recency, prior, win-probability spread) |
 | `src/ncaab/polls.py` | AP polls from ESPN, every week of a season |

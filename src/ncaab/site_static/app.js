@@ -81,6 +81,7 @@ function setupLeague() {
   if (w) {
     document.querySelector('nav a[data-route="availability"]').remove();   // needs player box scores
     document.querySelector('nav a[data-route="futures"]').remove();        // men's markets only
+    document.querySelector('nav a[data-route="recaps"]').remove();         // men's play-by-play only
     document.querySelector("footer p").replaceChildren("Game data: ESPN, via ",
       h("a", { href: "https://github.com/sportsdataverse/wehoop" }, "sportsdataverse"),
       " (CC BY 4.0). Win probabilities are model estimates.");
@@ -110,10 +111,12 @@ async function route() {
   const [, page, arg] = location.hash.split("/");
   leagueLinks(page);
   document.querySelectorAll("nav a").forEach((a) =>
-    a.classList.toggle("on", a.dataset.route === (page || "ratings")));
+    a.classList.toggle("on", a.dataset.route === (page === "recap" ? "recaps" : page || "ratings")));
   window.scrollTo(0, 0);
   if (page === "team" && arg) return renderTeam(+arg);
   if (page === "matchup") { const [, , x, y, v] = location.hash.split("/"); return renderMatchup(+x || null, +y || null, v || null); }
+  if (page === "recaps") return renderRecaps();
+  if (page === "recap" && arg) return renderRecap(arg);
   if (page === "bracket") return renderBracket();
   if (page === "polls") return renderPolls();
   if (page === "futures") return renderFutures();
@@ -950,7 +953,7 @@ async function renderTeam(id) {
     return h("tr", null, h("td", { class: "l muted" }, g.date.slice(5)),
       h("td", { class: "l wrap" }, g.site === "A" ? "at " : g.site === "N" ? "vs " : "", g.opp_rank ? rk(g.opp_rank) : "", " ",
         g.opp_rank ? teamLink(g.opp_id, g.opp) : g.opp),
-      h("td", null, h("b", null, won ? "W" : "L"), ` ${g.pts}–${g.opp_pts}`));
+      h("td", null, h("b", null, won ? "W" : "L"), ` `, g.recap ? h("a", { href: `#/recap/${g.recap}`, title: "Game recap" }, `${g.pts}–${g.opp_pts}`) : `${g.pts}–${g.opp_pts}`));
   })));
 
   app.replaceChildren(
@@ -1011,5 +1014,225 @@ function trend(box, hist) {
       h("div", null, h("b", null, signed(hist[i].adj_em, 1)), h("span", { class: "k" }, " AdjEM · "), `#${hist[i].rank}`)]);
   });
   svg.addEventListener("pointerleave", () => { cross.setAttribute("visibility", "hidden"); hideTip(); });
+  box.replaceChildren(svg);
+}
+
+// ---------- recaps ----------
+const SIDES = ["away", "home"];          // teams[0] is the away team, teams[1] the home team
+const longDay = (d) => new Date(d + "T12:00").toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
+const RECAP_MAX = 60;                    // rows shown when searching the whole season
+
+async function renderRecaps() {
+  const all = await fetchOptional("recaps.json");
+  if (!location.hash.startsWith("#/recaps")) return;
+  if (!all || !all.length) {
+    app.replaceChildren(h("h1", null, "Game recaps"), h("p", { class: "muted" }, "No recaps yet. They appear the morning after a game."));
+    return;
+  }
+  const days = [...new Set(all.map((g) => g.date))];
+  if (!days.includes(state.rday)) state.rday = days[0];
+  const list = h("div");
+  const daySel = h("select", { "aria-label": "Day", onchange: (e) => { state.rday = e.target.value; draw(); } },
+    days.map((d) => h("option", { value: d, selected: d === state.rday }, longDay(d))));
+  const search = h("input", { type: "search", placeholder: "Find a team", "aria-label": "Find a team", value: state.rq || "",
+    oninput: (e) => { state.rq = e.target.value; draw(); } });
+  const chk = h("label", { class: "chk" }, h("input", { type: "checkbox", checked: state.recapPower !== false,
+    onchange: (e) => { state.recapPower = e.target.checked; draw(); } }), "Power-conference teams only");
+  function draw() {
+    const q = (state.rq || "").trim().toLowerCase();
+    daySel.disabled = !!q;                 // a search covers the whole season
+    const exact = all.some((g) => g.teams.some((t) => t.name.toLowerCase() === q));     // "illinois" is not Northern Illinois
+    const hit = (t) => exact ? t.name.toLowerCase() === q : t.name.toLowerCase().includes(q);
+    const found = all.filter((g) => (q ? g.teams.some(hit) : g.date === state.rday) &&
+      (q || state.recapPower === false || g.power));
+    const best = (g) => Math.min(...g.teams.map((t) => t.rank || 999));
+    if (!q) found.sort((a, b) => best(a) - best(b));
+    const rows = found.slice(0, RECAP_MAX * (q ? 1 : 10)).map((g) => h("a", { class: "recap-row", href: `#/recap/${g.id}` },
+      h("div", { class: "score" }, g.teams.map((t, i) => h("div", { class: t.pts > g.teams[1 - i].pts ? "won" : "" },
+        h("span", null, t.rank ? h("span", { class: "rk", style: "margin:0 6px 0 0" }, t.rank) : "", t.name), h("span", null, t.pts)))),
+      h("div", null, q ? h("div", { class: "muted small" }, longDay(g.date)) : "", g.headline)));
+    list.replaceChildren(...(rows.length ? rows : [h("p", { class: "muted" }, q ? "No games for that team." : "No games with a power-conference team that day.")]),
+      found.length > rows.length ? h("p", { class: "muted" }, `Showing the latest ${rows.length} of ${found.length} games.`) : "");
+  }
+  draw();
+  app.replaceChildren(h("h1", null, "Game recaps"),
+    h("p", { class: "sub" }, "Finished games, best-rated teams first. Open one for a written recap, shot charts and takeaways."),
+    h("div", { class: "filters" }, daySel, search, chk), list);
+}
+
+// "6:12 2nd half" for seconds since the opening tip (same rule as recap.clock).
+function gameClock(reg, t) {
+  const [n, len, ot] = reg, two = (x) => `${Math.floor(x / 60)}:${String(x % 60).padStart(2, "0")}`;
+  if (t <= n * len) {
+    const p = Math.min(t ? Math.floor((t - 1) / len) : 0, n - 1);
+    return `${two((p + 1) * len - t)} ${ord(p + 1)} ${n === 2 ? "half" : "quarter"}`;
+  }
+  const k = Math.floor((t - n * len - 1) / ot);
+  return `${two(n * len + (k + 1) * ot - t)} ${k ? k + 1 : ""}OT`;
+}
+
+async function renderRecap(id) {
+  app.replaceChildren(h("p", { class: "muted" }, "Loading…"));
+  const g = await fetchOptional(`recaps/${encodeURIComponent(id)}.json`);
+  if (location.hash !== `#/recap/${id}`) return;
+  const back = h("p", { class: "muted" }, h("a", { href: "#/recaps" }, "← Recaps"));
+  if (!g) { app.replaceChildren(back, h("p", null, "No recap for this game.")); return; }
+  const T = g.teams, [A, H] = T;
+  const name = (t) => t.id ? teamLink(t.id, t.name) : t.name;
+  const dot = (i) => h("span", { class: `key ${SIDES[i]}`, "aria-hidden": "true" });
+  const nReg = g.reg[0], perName = (i) => i < nReg ? ord(i + 1) : i - nReg ? `${i - nReg + 1}OT` : "OT";
+
+  const final = h("table", { class: "final" },
+    h("thead", null, h("tr", null, h("th", { class: "l" }, ""), A.by_period.map((_, i) => h("th", { scope: "col" }, perName(i))), h("th", { scope: "col" }, "Final"))),
+    h("tbody", null, T.map((t, i) => h("tr", null, h("td", { class: "l" }, dot(i), t.rank ? h("span", { class: "rk", style: "margin:0 6px 0 0" }, t.rank) : "", h("b", null, name(t))),
+      t.by_period.map((x) => h("td", null, x)), h("td", null, t.pts)))));
+  const margin = H.pts - A.pts;
+  const lineText = g.line == null ? "" : ` · Closing line: ${g.line === 0 ? "pick'em" : `${(g.line < 0 ? H : A).name} −${pts(Math.abs(g.line))}`}`;
+
+  // Where the margin came from.
+  const src = g.sources.filter((x) => x.key !== "other" || Math.abs(x.pts) >= 0.05)
+    .sort((a, b) => (a.key === "other") - (b.key === "other") || Math.abs(b.pts) - Math.abs(a.pts));
+  const most = Math.max(...src.map((x) => Math.abs(x.pts)), 1);
+  const srcBox = h("div", { class: "src" }, src.flatMap((x) => {
+    const i = x.pts > 0 ? 1 : 0;
+    return [h("div", null, x.label), h("div", { class: `bar ${SIDES[i]}`, "aria-hidden": "true" }, h("span", { style: `width:${(Math.abs(x.pts) / most * 49).toFixed(1)}%` })),
+      h("div", { class: "v" }, `${T[i].abbr || T[i].name} +${Math.abs(x.pts).toFixed(1)}`)];
+  }));
+
+  const F = g.flow, flowBox = h("div", { class: "chart" });
+  const mmss = (x) => `${Math.floor(x / 60)}:${String(x % 60).padStart(2, "0")}`;
+  const flowFacts = `Lead changes: ${F.lead_changes}. Ties: ${F.ties}. ` +
+    T.map((t, i) => F.largest_lead[i] ? `${t.name} led for ${mmss(F.led_s[i])}, by as many as ${F.largest_lead[i]}` : `${t.name} never led`).join("; ") + "." +
+    (margin && F.for_good ? ` ${(margin > 0 ? H : A).name} took the lead for good at ${gameClock(g.reg, F.for_good)}.` : "");
+
+  const take = (t, i) => h("section", null, h("h2", null, dot(i), `${t.name} by the numbers`), h("ul", { class: "take" }, t.takeaways.map((x) => h("li", null,
+    h("span", { class: `m ${x.kind}`, "aria-label": { good: "Good", bad: "Bad", note: "Note" }[x.kind], role: "img" }, { good: "+", bad: "−", note: "·" }[x.kind]),
+    h("div", null, h("b", null, x.tag + ". "), x.text)))));
+
+  // Shots: one half court per team, with a player filter.
+  const courts = T.map((t, i) => {
+    const box = h("div", { class: "chart" });
+    const shots = g.shots.filter((x) => x[0] === i), by = new Map(t.players.map((p) => [p.id, p.name]));
+    const takers = [...new Set(shots.map((x) => x[6]))].filter((p) => by.has(p));
+    const sel = h("select", { "aria-label": `${t.name} player`, onchange: (e) => shotChart(box, g, i, by, e.target.value) },
+      h("option", { value: "" }, "All players"), takers.sort((p, q) => shots.filter((x) => x[6] === q).length - shots.filter((x) => x[6] === p).length)
+        .map((p) => h("option", { value: p }, by.get(p))));
+    shotChart(box, g, i, by, "");
+    const lost = shots.filter((x) => x[2] == null).length;
+    return h("div", null, h("div", { class: "shot-head" }, h("h3", null, dot(i), t.name), sel), box,
+      lost ? h("p", { class: "muted small" }, `${lost} of ${shots.length} shots have no location in ESPN's data and are not shown.`) : "");
+  });
+  const Z = [["rim", "At the rim"], ["short", "Short, 4–10 ft"], ["mid", "Mid-range"], ["corner3", "Corner three"], ["above3", "Other threes"]];
+  const pps = (x) => x == null ? "—" : x.toFixed(2);
+  const zoneTable = h("table", { class: "wraps" }, h("thead", null, h("tr", null, h("th", { class: "l", scope: "col" }, "Zone"),
+    T.flatMap((t) => [h("th", { scope: "col" }, t.abbr || t.name), h("th", { scope: "col" }, "Pts/shot")]), h("th", { scope: "col" }, "D1 pts/shot"))),
+    h("tbody", null, Z.map(([k, label]) => h("tr", null, h("td", { class: "l" }, label),
+      T.flatMap((t) => [h("td", null, `${t.zones[k].m}–${t.zones[k].a}`), h("td", null, pps(t.zones[k].pps))]), h("td", { class: "muted" }, pps(g.zone_pps[k]))))));
+
+  const R = [["efg", "Effective FG%"], ["tov_pct", "Turnover rate"], ["orb_pct", "Offensive rebound rate"], ["ft_rate", "Free throws per 100 shots"],
+    ["fg3_pct", "3-point %"], ["fg2_pct", "2-point %"], ["fg3a_rate", "Share of shots from three"]];
+  const n1 = (x) => x == null ? "—" : (100 * x).toFixed(0);
+  const B = [["paint", "Points in the paint"], ["pts_off_tov", "Points off turnovers"], ["second_chance", "Second-chance points"], ["fast_break", "Fast-break points"], ["bench", "Bench points"]];
+  const rateTable = h("table", { class: "wraps" }, h("thead", null, h("tr", null, h("th", { class: "l", scope: "col" }, ""),
+    T.flatMap((t) => [h("th", { scope: "col" }, t.abbr || t.name), h("th", { scope: "col" }, "Expected")]))),
+    h("tbody", null, R.map(([k, label]) => h("tr", null, h("td", { class: "l" }, label),
+      T.flatMap((t) => [h("td", null, n1(t.rates[k].v)), h("td", { class: "muted" }, n1(t.rates[k].exp))])))));
+  const pointsTable = h("table", { class: "wraps" }, h("thead", null, h("tr", null, h("th", { class: "l", scope: "col" }, ""), T.map((t) => h("th", { scope: "col" }, t.abbr || t.name)))),
+    h("tbody", null, B.map(([k, label]) => h("tr", null, h("td", { class: "l" }, label), T.map((t) => h("td", null, t.box[k] ?? "—"))))));
+
+  const boxTable = (t, i) => h("section", { class: "scroll" }, h("h2", null, dot(i), t.name), h("table", { class: "boxscore" },
+    h("thead", null, h("tr", null, h("th", { class: "l", scope: "col" }, "Player"), ["Min", "Pts", "FG", "3P", "FT", "Reb", "Ast", "TO", "Stl", "Blk", "PF"].map((c) => h("th", { scope: "col" }, c)))),
+    h("tbody", null, t.players.map((p) => h("tr", null, h("td", { class: "l" }, p.name, p.st ? h("span", { class: "rk" }, "starter") : ""),
+      [p.min, p.pts, `${p.fgm}–${p.fga}`, `${p.fg3m}–${p.fg3a}`, `${p.ftm}–${p.fta}`, p.reb, p.ast, p.tov, p.stl, p.blk, p.pf].map((x) => h("td", null, x)))))));
+
+  app.replaceChildren(back,
+    h("h1", null, `${A.name} ${g.neutral ? "vs" : "at"} ${H.name}`),
+    h("p", { class: "sub" }, [longDay(g.date), g.venue].filter(Boolean).join(" · ") + lineText),
+    final, h("p", { class: "lede" }, g.headline),
+    g.complete ? "" : h("p", { class: "muted small" }, "ESPN's play-by-play for this game doesn't add up to the final score, so the flow and shot charts may miss a few plays."),
+    g.writeup?.length ? h("section", { class: "story" }, g.writeup.map((x) => [h("h2", null, x.title), h("p", null, x.text)]).flat(),
+      h("p", { class: "muted small" }, "Written from the play-by-play and box score by fixed rules, not by a person or a language model. Expected numbers and national ranks come from opponent-adjusted season stats through today. The data shows who did not play, not why. In a typical case about a tenth of a one-game shooting swing carries into a team's next game.")) : "",
+    h("section", null, h("h2", null, "Where the margin came from"), srcBox,
+      h("p", { class: "muted small" }, `Points each part of the game was worth; together they add up to the final margin of ${Math.abs(margin)}. ` +
+        (g.sources.some((x) => x.key === "quality")
+          ? "Shot quality is what a D1-average team would score from the same spots. Shot making is what the team scored beyond that, and it changes most from night to night."
+          : "Too few shots have a location in ESPN's data to separate shot quality from shot making in this game."))),
+    h("section", null, h("h2", null, "Game flow"), flowBox, h("p", { class: "muted small" }, flowFacts)),
+    h("div", { class: "grid2" }, T.map(take)),
+    h("section", null, h("h2", null, "Shot charts"), h("div", { class: "grid2" }, courts),
+      h("div", { class: "legend" }, h("span", null, "Filled: made"), h("span", null, "Hollow: missed"), h("span", null, "Overlapping shots are nudged apart.")),
+      h("div", { class: "scroll", style: "margin-top:16px" }, zoneTable)),
+    h("div", { class: "grid2" },
+      h("section", { class: "scroll" }, h("h2", null, "Team stats"), rateTable,
+        h("p", { class: "muted small" }, "Expected: this offense against this defense, from opponent-adjusted season numbers.")),
+      h("section", { class: "scroll" }, h("h2", null, "How the points came"), pointsTable)),
+    ...T.map(boxTable));
+  flowChart(flowBox, g);
+}
+
+function flowChart(box, g) {
+  const W = Math.max(300, Math.min(1072, box.clientWidth || 1000)), H = W < 600 ? 230 : 280, m = { l: 36, r: 12, t: 22, b: 26 };
+  const end = g.flow.end, sc = g.score, ms = sc.map((x) => x[2] - x[1]);
+  const y1 = Math.max(5, ...ms) * 1.08, y0 = Math.min(-5, ...ms) * 1.08;
+  const X = (t) => m.l + t / end * (W - m.l - m.r), Y = (v) => m.t + (y1 - v) / (y1 - y0) * (H - m.t - m.b);
+  const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Score margin over time. ${g.headline}` });
+  for (const v of niceTicks(y0, y1, 5)) svg.append(s("line", { class: "gridl", x1: m.l, x2: W - m.r, y1: Y(v), y2: Y(v) }),
+    s("text", { x: m.l - 6, y: Y(v) + 4, "text-anchor": "end" }, Math.abs(v)));
+  // Each team's best run.
+  g.flow.runs.forEach((r, i) => {
+    if (!r || r.pts < 8) return;
+    const w = Math.max(X(r.to) - X(r.from), 3), mid = X(r.from) + w / 2;
+    svg.append(s("rect", { class: `band ${SIDES[i]}`, x: X(r.from), y: m.t, width: w, height: H - m.t - m.b }),
+      s("text", { class: "lbl", x: Math.min(Math.max(mid, m.l + 40), W - m.r - 40), y: i ? m.t - 7 : H - m.b - 6, "text-anchor": "middle" },
+        `${g.teams[i].abbr} ${r.pts}–0 run`));
+  });
+  const [n, len, ot] = g.reg, marks = [];
+  for (let i = 1; i <= n; i++) marks.push([i * len, null]);
+  for (let t = n * len + ot; t < end; t += ot) marks.push([t, null]);
+  for (const [t] of marks) if (t < end) svg.append(s("line", { class: "avg", x1: X(t), x2: X(t), y1: m.t, y2: H - m.b }));
+  for (let i = 0; i < n; i++) svg.append(s("text", { x: X((i + 0.5) * len), y: H - 8, "text-anchor": "middle" }, `${ord(i + 1)} ${n === 2 ? "half" : "quarter"}`));
+  if (end > n * len) svg.append(s("text", { x: X((n * len + end) / 2), y: H - 8, "text-anchor": "middle" }, "OT"));
+  // The margin is a step: it only changes when someone scores.
+  const path = (clip) => { let d = `M${X(0)},${Y(0)}`, last = 0; sc.forEach((x, k) => { const v = clip(ms[k]); d += `L${X(x[0])},${Y(last)}L${X(x[0])},${Y(v)}`; last = v; }); return d + `L${X(end)},${Y(last)}`; };
+  svg.append(s("path", { class: "area home", d: path((v) => Math.max(v, 0)) + `L${X(end)},${Y(0)}Z` }), s("path", { class: "area away", d: path((v) => Math.min(v, 0)) + `L${X(end)},${Y(0)}Z` }),
+    s("line", { x1: m.l, x2: W - m.r, y1: Y(0), y2: Y(0), stroke: "var(--axis)" }), s("path", { class: "mline", d: path((v) => v) }));
+  const cross = s("line", { class: "cross", y1: m.t, y2: H - m.b, visibility: "hidden" });
+  svg.append(cross);
+  svg.addEventListener("pointermove", (e) => {
+    const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+    const t = Math.round(Math.min(Math.max((p.x - m.l) / (W - m.l - m.r), 0), 1) * end);
+    const at = sc.filter((x) => x[0] <= t).pop() || sc[0], d = at[2] - at[1];
+    cross.setAttribute("x1", X(t)); cross.setAttribute("x2", X(t)); cross.setAttribute("visibility", "visible");
+    showTip(e, [h("div", { class: "k" }, gameClock(g.reg, t)), h("div", null, h("b", null, `${g.teams[0].abbr} ${at[1]}, ${g.teams[1].abbr} ${at[2]}`)),
+      h("div", { class: "k" }, d ? `${g.teams[d > 0 ? 1 : 0].name} by ${Math.abs(d)}` : "Tied")]);
+  });
+  svg.addEventListener("pointerleave", () => { cross.setAttribute("visibility", "hidden"); hideTip(); });
+  box.replaceChildren(h("div", { class: "legend", style: "margin:0 0 6px" }, g.teams.map((t, i) => h("span", null, h("span", { class: `key ${SIDES[i]}` }), `${t.name} ahead`)).reverse()), svg);
+}
+
+function shotChart(box, g, i, names, player) {
+  const TOP = -5, DEEP = 32;             // baseline, and where longer heaves are pinned
+  const svg = s("svg", { viewBox: `-0.5 ${TOP - 0.5} 51 ${DEEP - TOP + 1.5}`, class: SIDES[i], role: "img",
+    "aria-label": `${g.teams[i].name} shot chart. The zone table below lists makes and attempts.` });
+  // College half court: 12-ft lane, 19 ft from the baseline to the free-throw line, 22 ft 1¾ in arc.
+  const r3 = 22.146, cx = 3.35, cy = Math.sqrt(r3 * r3 - (25 - cx) ** 2);
+  svg.append(s("rect", { class: "court", x: 0, y: TOP, width: 50, height: DEEP - TOP + 0.6 }), s("rect", { class: "court", x: 19, y: TOP, width: 12, height: 19 }),
+    s("circle", { class: "court", cx: 25, cy: TOP + 19, r: 6 }), s("path", { class: "court", d: "M22,-1L28,-1" }), s("circle", { class: "court", cx: 25, cy: 0.25, r: 0.75 }),
+    s("path", { class: "court", d: "M21,0.25A4,4 0 0 0 29,0.25" }),
+    s("path", { class: "court", d: `M${cx},${TOP}L${cx},${0.25 + cy}A${r3},${r3} 0 0 0 ${50 - cx},${0.25 + cy}L${50 - cx},${TOP}` }));
+  const seen = new Map();
+  const shots = g.shots.filter((x) => x[0] === i && x[2] != null && (!player || x[6] === player)).sort((a, b) => a[5] - b[5]);
+  for (const x of shots) {
+    const key = `${x[2]},${x[3]}`, k = seen.get(key) || 0, a = k * 2.4;
+    seen.set(key, k + 1);
+    const c = s("circle", { class: `shot ${x[5] ? "made" : "miss"}`, r: 0.62, cx: (x[2] + Math.sqrt(k) * 0.55 * Math.cos(a)).toFixed(2),
+      cy: Math.min(x[3] + Math.sqrt(k) * 0.55 * Math.sin(a), DEEP - 0.7).toFixed(2) });
+    const ft = Math.round(Math.hypot(x[2] - 25, x[3] - 0.25)), before = g.score.filter((q) => q[0] <= x[1]).pop();
+    c.addEventListener("pointerenter", (e) => { c.classList.add("hot"); showTip(e, [h("div", null, h("b", null, names.get(x[6]) || g.teams[i].name)),
+      h("div", null, `${x[5] ? "Made" : "Missed"} ${x[4] === 3 ? "three" : "two"}, ${ft} ft`),
+      h("div", { class: "k" }, `${gameClock(g.reg, x[1])} · ${g.teams[0].abbr} ${before[1]}, ${g.teams[1].abbr} ${before[2]}`)]); });
+    c.addEventListener("pointerleave", () => { c.classList.remove("hot"); hideTip(); });
+    svg.append(c);
+  }
   box.replaceChildren(svg);
 }

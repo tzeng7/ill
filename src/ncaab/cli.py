@@ -174,6 +174,9 @@ def cmd_site(args) -> None:
           f"{s['flags']} availability flags, {s['notes']} injury notes, ESPN injuries {espn}, "
           f"bracket {s['bracket'] or 'none'}, "
           f"ratings as of {s['as_of']}")
+    print(f"game recaps: {s['recaps']}")
+    if s["recaps_failed"]:
+        print(f"warning: {len(s['recaps_failed'])} games could not be recapped: {', '.join(s['recaps_failed'][:10])}", file=sys.stderr)
     for u in s["notes_unmatched"]:
         print(f"warning: injury note for a player not in the box scores: {u}", file=sys.stderr)
     print(f"Pinnacle odds: {s['odds']}; {s['odds_matched']} games matched")

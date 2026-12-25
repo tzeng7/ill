@@ -1,8 +1,8 @@
 """ESPN play-by-play: shot locations, pace and transition, with no CBBD API calls.
 
 ESPN's public game summaries carry every play with the game clock and, for shots, court
-coordinates (feet; basket at x=25, y=0.25). Each game is reduced to per-team counts and stored;
-the raw plays are not kept.
+coordinates (feet; basket at x=25, y=0.25). Each game is reduced to per-team counts, plus a
+compact sheet for its recap (ncaab.recap); the raw plays are not kept.
 
 Which numbers to trust was settled by a split-half test on 2,113 games of 2026-27 (see
 docs/pbp_study.md): shot locations, pace and transition share are stable team traits
@@ -164,7 +164,9 @@ def refresh(con: duckdb.DuckDBPyConnection, season: int, start: date, end: date,
             max_games: int = MAX_GAMES_PER_RUN, workers: int = WORKERS,
             budget_s: float = TIME_BUDGET_S) -> tuple[int, int]:
     """Fetch completed games from start to end that are not stored yet, oldest first, storing
-    as it goes, until max_games or budget_s runs out. Returns (games stored, days scanned)."""
+    as it goes, until max_games or budget_s runs out. Games stored before recaps existed are
+    fetched again after the new ones, newest first. Returns (games stored, days scanned)."""
+    from . import recap
     t0 = time.monotonic()
     get = get or _get
     seen = {r[0] for r in con.execute("SELECT espn_game_id FROM pbp_games").fetchall()}
@@ -176,12 +178,17 @@ def refresh(con: duckdb.DuckDBPyConnection, season: int, start: date, end: date,
         todo += [(e["id"], d) for e in sb.get("events", [])
                  if e["status"]["type"]["completed"] and e["id"] not in seen]
         d += timedelta(days=1)
-    todo = todo[:max_games]
+    todo = (todo + recap.missing(con, season))[:max_games]
 
     def one(item):
         gid, day = item
         try:
-            return _rows(get(f"summary?event={gid}"), season, day)
+            game = get(f"summary?event={gid}")
+            try:
+                sheet = recap.extract(game)
+            except (KeyError, TypeError, ValueError):      # an odd summary costs its recap, not its counts
+                sheet = None
+            return (*_rows(game, season, day), (str(gid), sheet))
         except Exception:
             time.sleep(1)
             return None
@@ -192,6 +199,7 @@ def refresh(con: duckdb.DuckDBPyConnection, season: int, start: date, end: date,
                 break
             got = [o for o in ex.map(one, todo[i:i + 40]) if o]
             store(con, [o[0] for o in got], [r for o in got for r in o[1]])
+            recap.store(con, [o[2] for o in got])
             n += len(got)
     return n, days
 

@@ -272,6 +272,14 @@ CREATE TABLE IF NOT EXISTS pbp_team_games (
     PRIMARY KEY (espn_game_id, espn_team_id)
 );
 
+-- One compact copy of each game for its recap (ncaab.recap): shots, score changes, box
+-- scores. sheet is NULL when ESPN's summary has too little to recap.
+CREATE TABLE IF NOT EXISTS pbp_recaps (
+    espn_game_id VARCHAR PRIMARY KEY,
+    version      INTEGER NOT NULL,          -- recap.VERSION that wrote it
+    sheet        VARCHAR
+);
+
 -- AP Top 25, every weekly poll, from ESPN's public API (no CBBD calls). Ranked
 -- teams have rank 1-25; teams receiving votes have rank 0.
 CREATE TABLE IF NOT EXISTS polls (
