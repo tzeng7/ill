@@ -115,3 +115,18 @@ def test_tied_ranks_are_treated_alike():
     sim = pp.simulate(m, c, game(1, 29, 30, 0.0), 10.0, n=3000)
     assert sim.loc[8, "p_top5"] == pytest.approx(sim.loc[9, "p_top5"], abs=0.03)
     assert abs(sim.loc[8, "exp_share"] - sim.loc[9, "exp_share"]) < 0.005
+
+
+def test_a_big_win_can_move_a_team_up_but_never_down():
+    rank, none = np.array([1, 2, 3, 4]), np.zeros(4)
+    big = np.array([False, False, True, False])
+    place = lambda nxt, b: list(np.argsort(np.argsort(-pp._keep_order(np.array(nxt), rank, none, b))) + 1)
+    assert place([0.9, 0.7, 0.8, 0.5], big) == [1, 3, 2, 4]              # drew better than No. 2: passes it
+    assert place([0.9, 0.7, 0.4, 0.5], big) == [1, 2, 3, 4]              # drew worse than No. 4: keeps its place
+    assert place([0.9, 0.7, 0.8, 0.5], ~big & False) == [1, 2, 3, 4]     # no big win: order kept
+
+
+def test_beaten_share_undoes_the_room_factor():
+    X = np.zeros((1, len(pp.FEATURES)))
+    X[0, pp.FEATURES.index("share")], X[0, pp.FEATURES.index("beat_votes")] = 0.6, 0.8 * 0.4
+    assert np.isclose(pp._beaten_share(X)[0], 0.8)

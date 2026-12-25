@@ -46,7 +46,7 @@ DRIFT = 0.021
 MIN_EDGE = 0.03             # paper bets need this much expected profit per $1 contract, after the fee
 MAX_SPREAD = 0.20           # a wider bid-ask gap is not a usable market price
 OUTSIDE_DAYS = 3
-REPLAY_VERSION = 2          # raise it when a model behind these chances changes: the replay is then rebuilt
+REPLAY_VERSION = 3          # raise it when a model behind these chances changes: the replay is then rebuilt
 POLL_COLS = {1: "p_1", 2: "p_top2", 3: "p_top3", 5: "p_top5", 10: "p_top10", 25: "p_top25"}
 QUOTE_HOUR = 12             # replayed prices are taken at 12:00 UTC, about when the daily job runs
 

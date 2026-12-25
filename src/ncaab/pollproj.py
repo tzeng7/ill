@@ -25,7 +25,8 @@ team that does not lose nearly always keeps its place, however few points it has
 
 Voters also rank by hand, not by points: ranked teams that did not lose mostly keep their
 order. So in HOLD of the simulated polls those teams keep it: the simulated shares stay as
-drawn, but the largest goes to the best-ranked of them, and so on.
+drawn, but the largest goes to the best-ranked of them, and so on. A team that beat one of
+the very top teams (BIG_WIN) may still climb out of that order; voters do move those teams up.
 
 Coefficients come from every pair of consecutive regular-season polls in the
 stored seasons (`fit_model`). Projection (`project`) simulates the week's
@@ -199,6 +200,8 @@ RANK_GROUPS = [5, 15, 25]             # noise groups of ranked teams: top 5, 6-1
 VOTE_GROUPS = [0.02, 0.005]           # and of unranked ones: at least 2% of the points, 0.5%, less
 N_GROUPS = 3 * (len(RANK_GROUPS) + len(VOTE_GROUPS) + 1)
 HOLD = 0.6                            # best of 0.3 to 1 on held-out seasons; 0.5 to 0.7 score the same
+BIG_WIN = 0.7                         # share of the votes held by the teams beaten: about one top-7 team.
+                                      # 0.5 to 0.8 score about the same on held-out seasons
 QUIET_UPSET, QUIET_VOTES = 0.2, 0.05  # a quiet week: no loss, and upset_wins and beat_votes below these
 MIN_GROUP = 20                        # a smaller group uses everyone's misses
 
@@ -237,10 +240,20 @@ def predict_share(m: Model, X: np.ndarray, rank: np.ndarray) -> tuple[np.ndarray
     return np.clip(_fitted(m.coef, np.c_[np.ones(len(X)), X], rank), 0, None), _noise_group(rank, X)
 
 
+def _beaten_share(X: np.ndarray) -> np.ndarray:
+    """Summed vote share of the teams each team beat: beat_votes without its room factor."""
+    return X[:, FEATURES.index("beat_votes")] / np.maximum(1 - X[:, FEATURES.index("share")], 1e-9)
+
+
 # --- Simulation ------------------------------------------------------------------
 
-def _keep_order(nxt: np.ndarray, rank: np.ndarray, losses: np.ndarray) -> np.ndarray:
-    """The same shares, handed out in current rank order among ranked teams that did not lose."""
+def _keep_order(nxt: np.ndarray, rank: np.ndarray, losses: np.ndarray, big_win: np.ndarray | None = None) -> np.ndarray:
+    """The same shares, handed out in current rank order among ranked teams that did not lose.
+
+    big_win: teams that keep their own drawn share when it is better than the one the order gives
+    them. A team's own big win never moves it down; another team's can."""
+    if big_win is not None and big_win.any():
+        rank = np.where(big_win & (nxt > _keep_order(nxt, rank, losses)), 0, rank)
     kept = np.nonzero((rank >= 1) & (losses == 0))[0]
     kept = kept[np.argsort(rank[kept], kind="stable")]
     out = nxt.copy()
@@ -279,7 +292,7 @@ def simulate(m: Model, cands: pd.DataFrame, g: pd.DataFrame, sd: float, n: int =
         nxt = np.clip(mu + miss, 0, None) + 1e-9 * rng.random(len(mu))     # ties (no votes) in random order
         if rng.random() < HOLD:
             nxt = _keep_order(nxt, cur_rank + 0.5 * rng.random(len(nxt)) * (cur_rank >= 1),   # tied ranks in random order
-                              X[:, FEATURES.index("losses")])
+                              X[:, FEATURES.index("losses")], _beaten_share(X) >= BIG_WIN)
         r = np.empty(len(nxt), dtype=np.int16)
         r[np.argsort(-nxt)] = np.arange(1, len(nxt) + 1)
         ranks[i] = r

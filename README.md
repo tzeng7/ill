@@ -312,17 +312,17 @@ uv run ncaab polls --backtest         # score the method on past seasons
 
 1. Every weekly AP poll since 2021–22 comes from ESPN's public API (`polls` table; about 20 requests a season, no CBBD calls). Men's ESPN team ids are matched to ours by name; every team matched.
 2. A linear model learns how voters move a team from one poll to the next, separately for ranked and unranked teams. Inputs: this week's vote share (points ÷ 25 × voters), our rating, wins, losses, whether the team avoided a loss, upset wins (weighted by how unlikely), votes held by the teams it beat, bad losses (weighted by how likely the win was), and the margin against expectation. A win moves a team less the closer it already is to every vote. Noise is drawn from the model's real misses on similar teams: by rank or votes, and by whether the week was quiet, had a win that mattered, or had a loss.
-3. The week's games are simulated 4,000 times from this site's win probabilities. Games already played count with their real results. Each simulation produces a poll; the projection is the spread of ranks across them. In 60% of them, ranked teams that did not lose keep their order, because voters mostly do that.
+3. The week's games are simulated 4,000 times from this site's win probabilities. Games already played count with their real results. Each simulation produces a poll; the projection is the spread of ranks across them. In 60% of them, ranked teams that did not lose keep their order, because voters mostly do that. A team that beat opponents holding at least 0.7 of the votes (about one top-7 team) can still move up in them.
 
 **Backtest.** Each of 2021–22 to 2025–26 was held out in turn: the model was fit on the other seasons, then every week of the held-out season was projected before its games (87 weeks a league). Baselines: "no change" (next poll = this poll) and "persistence" (how often a team at each rank stayed in the top 25, from the other seasons).
 
 | | Men | Women |
 |---|---|---|
-| Top-25 membership, Brier score (lower is better): model / persistence | 0.050 / 0.061 | 0.033 / 0.039 |
-| No. 1, Brier × 100: model / persistence | 0.64 / 0.74 | 0.15 / 0.19 |
+| Top-25 membership, Brier score (lower is better): model / persistence | 0.050 / 0.061 | 0.032 / 0.039 |
+| No. 1, Brier × 100: model / persistence | 0.64 / 0.74 | 0.17 / 0.19 |
 | Top 25 named correctly, per week: model / no change | 22.7 / 22.7 | 23.6 / 23.6 |
-| Rank miss for teams ranked both weeks: model / no change | 2.54 / 2.55 | 1.69 / 1.74 |
-| Real rank inside the 80% range | 84% | 86% |
+| Rank miss for teams ranked both weeks: model / no change | 2.55 / 2.55 | 1.70 / 1.74 |
+| Real rank inside the 80% range | 85% | 86% |
 
 The model beats persistence on top-25 chances in all 10 league-seasons. It does not beat "no change" as a single best guess of rank: most teams barely move, and the value is in the probabilities. Known weakness: ranked 16–20 teams that lose are still overrated (81% to stay, 74% stayed), and unranked teams with at least 1% of the points that do not lose are still underrated (34% to get in, 42% did).
 
@@ -335,6 +335,16 @@ The model beats persistence on top-25 chances in all 10 league-seasons. It does 
 | Seasons better | 4 of 5 | 5 of 5 | 4 of 5 | 5 of 5 | 5 of 5 | 5 of 5 |
 
 On the first six polls of 2026–27, not used to fit the model or set its constants (though we looked at them along the way), it was better overall (sum 28.5 against 29.7) but worse for the top 5 (6.6 against 5.7).
+
+**Big wins, same day.** Keeping the order undervalued wins over the very best teams. Men's teams 1 to 5 places outside the top 5 or top 10 that did not lose and beat a top-10 team got in 82% of the time (51 cases); the model said 58%. They may now move up out of the kept order, and it says 70%. Teams that beat No. 11 to 25 were already about right (47% said, 46% did). Log loss per poll, averaged before and after the week's games, before → after:
+
+| | No. 1 | Top 2 | Top 3 | Top 5 | Top 10 | Top 25 | Sum |
+|---|---|---|---|---|---|---|---|
+| Men 2022–26, held out | 1.06 → 1.08 | 1.58 → 1.60 | 2.08 → 2.05 | 3.27 → 3.11 | 3.95 → 3.88 | 8.00 → 8.00 | 19.94 → 19.71 |
+| Men 2026–27, six polls | 1.35 → 1.21 | 2.85 → 2.72 | 2.70 → 2.57 | 6.91 → 6.40 | 7.15 → 6.57 | 7.99 → 7.99 | 28.95 → 27.46 |
+| Women 2022–26, held out | 0.49 → 0.51 | 1.16 → 1.17 | 1.60 → 1.58 | 2.20 → 2.20 | 2.95 → 2.90 | 5.43 → 5.43 | 13.83 → 13.79 |
+
+About 12 variants were compared on the men's 2022–26 seasons. The other two rows were not used to choose; the women's difference is within noise, and No. 1 and top 2 were slightly worse in both leagues over 2022–26.
 
 Each projection the site shows is stored (`poll_projections`) and scored on the Model page when its poll comes out.
 
