@@ -1,4 +1,4 @@
-"""Reasons behind futures values: right past cases, right wording, and a warning when the past disagrees."""
+"""Reasons behind futures values: right past cases, right wording."""
 
 import numpy as np
 import pandas as pd
@@ -30,44 +30,44 @@ def test_pass_rate_only_counts_weeks_when_neither_lost():
     assert fw._passed(d, 10, 11) == (3, 12)
 
 
-def test_team_at_the_cutoff_gets_the_chance_it_is_not_passed():
+def test_teams_around_the_cutoff_get_the_pass_count():
     w = week(history=swaps(10, 11, 3, 12))
-    rate, said = fw._history(w, 10, "top", 10)
-    assert rate == 0.75 and "No. 11 moved ahead 3 of 12 times" in said
-    assert fw._history(w, 11, "top", 10)[0] == 0.25
-
-
-def test_caution_when_the_value_is_gone_at_the_past_rate():
-    w = week(history=swaps(1, 2, 1, 40))
-    assert fw.poll_reason(w, 2, "rank", 1, "Yes", 0.06)["caution"]
-    assert fw.poll_reason(w, 1, "rank", 2, "Yes", 0.06)["caution"]             # the same event from the other side
-    assert fw.poll_reason(w, 2, "rank", 1, "No", 0.80)["caution"] is None
+    for team in (10, 11):                                      # the same event from both sides
+        assert "No. 11 moved ahead 3 of 12 times" in fw._history(w, team, "top", 10)
 
 
 def test_one_loss_is_not_compared_with_two():
     h = past([(k, 11, 0, 1, 12) for k in range(15)] + [(k, 11, 0, 2, 99) for k in range(15)])
-    rate, said = fw._history(week(losses=(11,), history=h), 11, "top", 25)
-    assert rate == 1.0 and "lost once and won none" in said and "15 of 15" in said
+    said = fw._history(week(losses=(11,), history=h), 11, "top", 25)
+    assert "lost once and won none" in said and "15 of 15" in said
 
 
 def test_silent_about_the_past_when_cases_are_few_or_games_remain():
     assert fw._history(week(history=swaps(10, 11, 1, 5)), 10, "top", 10) is None
     w = week(history=swaps(10, 11, 1, 30), left={10: ["Rival"]})
-    r = fw.poll_reason(w, 10, "top", 10, "Yes", 0.5)
-    assert "Still to play before the next poll: Rival." in r["why"] and "past seasons" not in r["why"]
+    r = fw.poll_reason(w, 10, "top", 10, "Yes")
+    assert "Still to play before the next poll: Rival." in r and "past seasons" not in r
     assert fw._history(week(losses=(4,), history=swaps(10, 11, 1, 30)), 11, "top", 10) is None    # a spot opened up
 
 
 def test_reason_names_the_week_and_the_gap():
-    why = fw.poll_reason(week(losses=(4,)), 10, "top", 10, "Yes", 0.5)["why"]
-    assert "Ranked No. 10. Since then it beat Foe by 9." in why
+    why = fw.poll_reason(week(losses=(4,)), 10, "top", 10, "Yes")
+    assert "Ranked No. 10. Since the last poll it beat Foe by 9." in why
     assert "Team4, in the top 10, lost." in why and "50 points ahead of Team11, No. 11" in why
-    assert "Got no votes" in fw.poll_reason(week(), 30, "top", 10, "No", 0.5)["why"]
+    assert "Got no votes" in fw.poll_reason(week(), 30, "top", 10, "No")
+
+
+def test_exact_rank_reason_starts_with_what_the_contract_needs():
+    why = lambda team, n, side: fw.poll_reason(week(), team, "rank", n, side)
+    assert why(1, 2, "Yes").startswith("A Yes bet wins only if Team1 drops from No. 1 to exactly No. 2.")
+    assert why(2, 1, "Yes").startswith("A Yes bet wins only if Team2 climbs from No. 2 to No. 1.")
+    assert why(3, 2, "No").startswith("A No bet wins unless Team3 climbs from No. 3 to exactly No. 2.")
+    assert why(2, 2, "Yes").startswith("A Yes bet wins only if Team2 stays at No. 2.")
 
 
 def test_conference_reason_counts_rivals_and_uses_the_right_end_of_the_range():
     st = fu.Strengths([1, 2, 3], ["A", "B", "C"], {"blend": np.array([20.0, 16.5, 10.0])}, 3.0)
     g = pd.DataFrame({"home_team_id": [1, 1, 2], "away_team_id": [2, 3, 1]})
-    why = fw.conf_reason(st, g, 1, "reg", "Yes", 0.4, 0.6, 0.3)["why"]
+    why = fw.conf_reason(st, g, 1, "reg", "Yes", 0.4, 0.6, 0.3)
     assert "3.5 points per game better than B" in why and "2 left at home and 1 away" in why and "puts Yes at 40%" in why
-    assert "puts No at 40%" in fw.conf_reason(st, g, 2, "reg", "No", 0.1, 0.6, 0.3)["why"]
+    assert "puts No at 40%" in fw.conf_reason(st, g, 2, "reg", "No", 0.1, 0.6, 0.3)

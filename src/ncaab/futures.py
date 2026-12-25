@@ -537,7 +537,7 @@ def evaluate(con: duckdb.DuckDBPyConnection) -> dict:
 # --- What the site and the command line show ------------------------------------------------------
 
 def _label(kind: str, n, conf) -> str:
-    return {"top": f"AP top {n}", "rank": f"AP No. {n}", "reg": f"{conf} regular season",
+    return {"top": f"AP top {n}", "rank": "No. 1 in the AP poll" if n == 1 else f"Exactly No. {n} in the AP poll", "reg": f"{conf} regular season",
             "tourney": f"{conf} tournament"}[kind]
 
 
@@ -584,7 +584,7 @@ def page(con: duckdb.DuckDBPyConnection, season: int) -> dict | None:
 
 def _add_reasons(con: duckdb.DuckDBPyConnection, season: int, when: datetime, markets: list[dict],
                  names: dict[int, str]) -> None:
-    """Add `why` and `caution` to every listed value."""
+    """Add `why` to every listed value."""
     weeks, fits, confs = {}, None, {}
     for m in markets:
         for t in (t for t in m["teams"] if t["value"]):
@@ -593,7 +593,7 @@ def _add_reasons(con: duckdb.DuckDBPyConnection, season: int, when: datetime, ma
                     weeks[m["date"]] = futures_why.this_week(con, season, date.fromisoformat(m["date"]), when, names)
                 w = weeks[m["date"]]
                 if w is not None:
-                    t.update(futures_why.poll_reason(w, t["id"], m["kind"], m["n"], t["side"], t["price"]))
+                    t["why"] = futures_why.poll_reason(w, t["id"], m["kind"], m["n"], t["side"])
                 continue
             if m["conf"] not in confs:
                 fits = fits or fit_both(con, season, matchup.latest_as_of(con, season))
@@ -604,7 +604,7 @@ def _add_reasons(con: duckdb.DuckDBPyConnection, season: int, when: datetime, ma
                                 [season, when, datetime(season, 3, 31)]).df()
                 confs[m["conf"]] = st, g
             st, g = confs[m["conf"]]
-            t.update(futures_why.conf_reason(st, g, t["id"], m["kind"], t["side"], t["lo"], t["hi"], t["price"]))
+            t["why"] = futures_why.conf_reason(st, g, t["id"], m["kind"], t["side"], t["lo"], t["hi"], t["price"])
 
 
 def _verdict(a: dict) -> str:

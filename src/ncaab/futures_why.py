@@ -2,7 +2,8 @@
 
 A poll reason gives the team's week, who lost around the cutoff, and how often past teams in the
 same spot did what the contract needs. A conference reason gives the rating gap and schedule.
-`caution` marks a value that disappears when the past rate replaces our chance.
+The past counts are context, not a check on our chance: they use only rank, wins and losses, and in
+a backtest of 2022-26 our chance was closer in every season where the two differed by over 10 points.
 """
 
 from dataclasses import dataclass, field
@@ -11,7 +12,7 @@ from datetime import date, datetime, timedelta
 import duckdb
 import pandas as pd
 
-from . import kalshi, pollproj
+from . import pollproj
 
 MIN_CASES = 15       # widen the ranks compared until there are this many past cases
 FEWEST = 10          # say nothing about the past with fewer
@@ -104,8 +105,8 @@ def _record(past: pd.DataFrame, rank: int, lo: int, hi: int, wins: float, losses
     return int(hit(d["next"]).sum()), len(d), (f"No. {a} teams" if a == b else f"No. {a}–{b} teams") + f" {words}"
 
 
-def _history(w: Week, team: int, kind: str, n: int) -> tuple[float, str] | None:
-    """The past rate of what the contract needs (as a chance of Yes), and the sentence that states it."""
+def _history(w: Week, team: int, kind: str, n: int) -> str | None:
+    """How often past teams in the same spot did what the contract needs, as a sentence."""
     t, past = w.table, w.past
     r = int(t["rank"].get(team, 0))
     if past.empty or not r or team in w.left:
@@ -116,15 +117,14 @@ def _history(w: Week, team: int, kind: str, n: int) -> tuple[float, str] | None:
     pair = None
     if me["losses"] == 0:
         if r > n and at(n) is not None and all(quiet(i) for i in top):
-            pair = (n, r, False)
+            pair = (n, r)
         elif r == n and at(n + 1) is not None and n < 25 and all(quiet(i) for i in [*top, at(n + 1)]):
-            pair = (n, n + 1, True)
+            pair = (n, n + 1)
         elif kind == "rank" and r == n - 1 and at(n) is not None and quiet(at(n)):
-            pair = (r, n, False)                              # it reaches No. n when No. n passes it
+            pair = (r, n)                              # it reaches No. n when No. n passes it
     if pair:
         hits, cases = _passed(past, pair[0], pair[1])
         said = f"when No. {pair[0]} and No. {pair[1]} both avoided a loss, No. {pair[1]} moved ahead {hits} of {cases} times."
-        rate = 1 - hits / cases if pair[2] and cases else hits / max(cases, 1)
     else:
         goal = f"in the top {n}" if kind == "top" else f"at No. {n}"
         inside = r <= n if kind == "top" else r == n
@@ -134,16 +134,24 @@ def _history(w: Week, team: int, kind: str, n: int) -> tuple[float, str] | None:
         hits, cases, who = _record(past, r, lo, hi, me["wins"], me["losses"],
                                    (lambda x: x <= n) if kind == "top" else (lambda x: x == n))
         said = f"{who} {'stayed' if inside else 'ended'} {goal} {hits} of {cases} times."
-        rate = hits / max(cases, 1)
-    return (rate, "In past seasons, " + said) if cases >= FEWEST else None
+    return "In past seasons, " + said if cases >= FEWEST else None
 
 
-def poll_reason(w: Week, team: int, kind: str, n: int, side: str, price: float) -> dict:
+def _needs(name: str, r: int, n: int, side: str) -> str:
+    """What an exact-rank contract needs, from the team's current rank (0 = unranked)."""
+    spot = "No. 1" if n == 1 else f"exactly No. {n}"
+    move = (f"stays at No. {n}" if r == n else f"jumps from unranked to {spot}" if not r else
+            f"{'drops' if r < n else 'climbs'} from No. {r} to {spot}")
+    return f"A {side} bet wins {'only if' if side == 'Yes' else 'unless'} {name} {move}."
+
+
+def poll_reason(w: Week, team: int, kind: str, n: int, side: str) -> str:
     t = w.table
     r, pts = (int(t.loc[team, "rank"]), int(t.loc[team, "points"])) if team in t.index else (0, 0)
-    out = [f"Ranked No. {r}." if r else f"Unranked, with {pts} points in the last poll." if pts else "Got no votes in the last poll."]
+    out = [_needs(w.names.get(team, "the team"), r, n, side) if kind == "rank" else
+           f"Ranked No. {r}." if r else f"Unranked, with {pts} points in the last poll." if pts else "Got no votes in the last poll."]
     done = w.games.get(team)
-    out.append(f"Since then it {_join(done)}." if done else "It has not played since.")
+    out.append(f"Since the last poll it {_join(done)}." if done else "It has not played since the last poll.")
     if team in w.left:
         out.append(f"Still to play before the next poll: {_join(w.left[team])}.")
     if kind == "top":
@@ -164,18 +172,12 @@ def poll_reason(w: Week, team: int, kind: str, n: int, side: str, price: float) 
             gap = pts - int(t.loc[other[0], "points"])
             out.append(f"It is {abs(gap)} points {'ahead of' if gap > 0 else 'behind'} {w.names.get(int(other[0]), '?')}, No. {n + 1 if r == n else n}.")
     h = _history(w, team, kind, n)
-    caution = None
-    if h:
-        out.append(h[1])
-        chance = h[0] if side == "Yes" else 1 - h[0]
-        if chance <= price + kalshi.fee(price):
-            caution = "At that past rate there is no value here."
-    return {"why": " ".join(out), "caution": caution}
+    return " ".join(out + [h] if h else out)
 
 
 # --- Conference races -----------------------------------------------------------------
 
-def conf_reason(st, games: pd.DataFrame, team: int, kind: str, side: str, lo: float, hi: float, price: float) -> dict:
+def conf_reason(st, games: pd.DataFrame, team: int, kind: str, side: str, lo: float, hi: float, price: float) -> str:
     """st: futures.Strengths. games: the conference's games left, home_team_id and away_team_id."""
     s = pd.Series(st.versions["blend"], index=st.teams).sort_values(ascending=False)
     names, place = dict(zip(st.teams, st.names)), int((s > s[team]).sum()) + 1
@@ -192,4 +194,4 @@ def conf_reason(st, games: pd.DataFrame, team: int, kind: str, side: str, lo: fl
     worst = lo if side == "Yes" else 1 - hi
     fmt = lambda p: "under 1%" if p < 0.005 else "over 99%" if p > 0.995 else f"{p:.0%}"
     out.append(f"The least favorable of our ratings puts {side} at {fmt(worst)}, against a price of {price * 100:.0f}¢.")
-    return {"why": " ".join(out), "caution": None}
+    return " ".join(out)
