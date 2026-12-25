@@ -357,7 +357,7 @@ uv run ncaab futures --backtest       # score the model on past seasons (no pric
 
 **Value.** Our chance minus the asking price minus Kalshi's taker fee (0.07 × price × (1 − price)), per $1 contract. The site lists it when it is 3¢ or more, still above zero in every version of the model, and the bid-ask gap is 20¢ or less.
 
-**Evals.** Each price is stored with our chance at that moment and not changed later. When a contract pays out it is scored two ways: average squared miss (Brier score) against Kalshi's midpoint, and a paper bet of one contract the first time its value qualified. Standard errors treat one poll, or one conference race, as a single event. Live prices and the replay are reported separately.
+**Evals.** Each price is stored with our chance at that moment and not changed later. When a contract pays out it is scored two ways: average squared miss (Brier score) against Kalshi's midpoint, and a paper bet of one contract the first time its value qualified. Standard errors treat one poll, or one conference race, as a single event. Live prices and the replay are reported separately. The replay is rebuilt when the model changes (`REPLAY_VERSION` in `futures.py`); live rows never are.
 
 | Backtest: log loss of the champion's chance, 25 conference seasons | December | January | February | March | Guessing evenly |
 |---|---|---|---|---|---|

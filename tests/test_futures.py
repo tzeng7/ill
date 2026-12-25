@@ -180,3 +180,14 @@ def test_page_marks_value_and_survives_a_dead_kalshi(con):
     assert "T1" in fu.text(p)
     r = fu.update(con, 2027, 11.4, date(2026, 12, 24), NOW)            # network is off in tests
     assert r["stored"] == 0 and r["settled"] == 0 and any("results" in e for e in r["errors"])
+
+
+def test_a_new_model_version_rebuilds_the_replay_but_never_live_rows(con):
+    store(con, [contract("L", settle=1.0)])
+    store(con, [contract("R", settle=1.0, event="E-2")], source="replay")
+    count = lambda: dict(con.execute("SELECT source, count(*) FROM kalshi_quotes GROUP BY 1").fetchall())
+    fu._drop_old_replay(con)                                      # rows from before versions were stored
+    assert count() == {"live": 1}
+    store(con, [contract("R", settle=1.0, event="E-2")], source="replay")
+    fu._drop_old_replay(con)                                      # same version: kept
+    assert count() == {"live": 1, "replay": 1}

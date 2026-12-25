@@ -322,8 +322,9 @@ CREATE TABLE IF NOT EXISTS kalshi_markets (
     settle_value DOUBLE                     -- what a Yes contract paid, 0-1 (ties split); NULL = open
 );
 
--- Each contract's price next to our chance at that moment. Rows are never changed later,
--- so the evals score what the model said before the result was known.
+-- Each contract's price next to our chance at that moment. Live rows are never changed later,
+-- so the evals score what the model said before the result was known. Replay rows are rebuilt
+-- when the model changes (kalshi_replay).
 CREATE TABLE IF NOT EXISTS kalshi_quotes (
     quoted_at  TIMESTAMP NOT NULL,          -- UTC
     ticker     VARCHAR NOT NULL,
@@ -335,4 +336,9 @@ CREATE TABLE IF NOT EXISTS kalshi_quotes (
     model_lo   DOUBLE,                      -- lowest and highest of the model's versions
     model_hi   DOUBLE,
     PRIMARY KEY (quoted_at, ticker, source)
+);
+
+-- The model version (futures.REPLAY_VERSION) behind the stored replay rows. At most one row.
+CREATE TABLE IF NOT EXISTS kalshi_replay (
+    version INTEGER NOT NULL
 );

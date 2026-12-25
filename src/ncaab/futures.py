@@ -46,6 +46,7 @@ DRIFT = 0.021
 MIN_EDGE = 0.03             # paper bets need this much expected profit per $1 contract, after the fee
 MAX_SPREAD = 0.20           # a wider bid-ask gap is not a usable market price
 OUTSIDE_DAYS = 3
+REPLAY_VERSION = 2          # raise it when a model behind these chances changes: the replay is then rebuilt
 POLL_COLS = {1: "p_1", 2: "p_top2", 3: "p_top3", 5: "p_top5", 10: "p_top10", 25: "p_top25"}
 QUOTE_HOUR = 12             # replayed prices are taken at 12:00 UTC, about when the daily job runs
 
@@ -372,12 +373,14 @@ def summarize_polls(b: pd.DataFrame) -> pd.DataFrame:
 def replay(con: duckdb.DuckDBPyConnection, season: int, margin_sd: float, now: datetime,
            get=None, log=lambda s: None) -> int:
     """Price contracts that already paid out, at their old prices, with the model rebuilt from
-    data before each price. Skips events that are stored. Returns contracts stored.
+    data before each price. Skips events that are stored, unless an older model priced them
+    (REPLAY_VERSION). Returns contracts stored.
 
     AP polls: the morning of the release, from the previous poll and the week's games.
     Conference tournaments: the morning of the first tournament game.
     """
-    have = {e for e, in con.execute("SELECT DISTINCT event_ticker FROM kalshi_markets").fetchall()}
+    _drop_old_replay(con)
+    have = {e for e, in con.execute("SELECT DISTINCT event_ticker FROM kalshi_markets JOIN kalshi_quotes USING (ticker)").fetchall()}
     stored = 0
     polls = con.execute("""SELECT DISTINCT poll_date FROM polls WHERE season = ? AND season_type IN (1, 2)
                            AND poll_date < ? ORDER BY 1""", [season, now]).fetchall()
@@ -413,6 +416,17 @@ def replay(con: duckdb.DuckDBPyConnection, season: int, margin_sd: float, now: d
         stored += _replay_prices(con, attach(c, reg_tourney_long(p), ["conference", "kind"]), when, get, old)
         log(f"replayed {conf} tournament {season}")
     return stored
+
+
+def _drop_old_replay(con: duckdb.DuckDBPyConnection) -> None:
+    """Delete replay rows made by an earlier version of the model. Live rows are never touched."""
+    if con.execute("SELECT version FROM kalshi_replay").fetchall() == [(REPLAY_VERSION,)]:
+        return
+    con.execute("BEGIN")
+    con.execute("DELETE FROM kalshi_quotes WHERE source = 'replay'")
+    con.execute("DELETE FROM kalshi_replay")
+    con.execute("INSERT INTO kalshi_replay VALUES (?)", [REPLAY_VERSION])
+    con.execute("COMMIT")
 
 
 def _replay_prices(con: duckdb.DuckDBPyConnection, d: pd.DataFrame, when: datetime, get, historical: bool = False) -> int:

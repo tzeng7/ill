@@ -862,6 +862,7 @@ async function renderFutures() {
   app.replaceChildren(h("h1", null, "Kalshi futures"),
     h("p", { class: "sub" }, "Our chance next to Kalshi's price. " + (when ? `Prices from ${when}; check the current price before relying on a value.` : "No open prices stored.")),
     h("section", null, h("h2", null, "How it has done"), h("p", { class: "sub" }, futuresVerdict(F.evals)), futuresRecord(F.evals),
+      F.evals.replay ? h("p", { class: "muted small" }, "Replay rows are rebuilt with the current model, which was changed on Dec 25, 2026 after seeing these prices. They are not a fair test; the live rows are.") : "",
       h("details", null, h("summary", null, "How this is scored"), h("p", { class: "muted small" },
         "Live rows use prices and chances saved before the result. Replay rows use past Kalshi prices, with our model rebuilt from data before each price. " +
         "A miss is the average squared gap between the chance and the result (Brier score; lower is better). " +
