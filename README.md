@@ -310,20 +310,30 @@ uv run ncaab polls --backtest         # score the method on past seasons
 **How it works.**
 
 1. Every weekly AP poll since 2021–22 comes from ESPN's public API (`polls` table; about 20 requests a season, no CBBD calls). Men's ESPN team ids are matched to ours by name; every team matched.
-2. A linear model learns how voters move a team from one poll to the next. Inputs: this week's vote share (points ÷ 25 × voters), our rating, wins, losses, upset wins (weighted by how unlikely), bad losses (weighted by how likely the win was), and the margin against expectation. Noise comes from the model's misses, separately for the top 5, 6–15, 16–25, and others, and for teams that lost or did not.
-3. The week's games are simulated 4,000 times from this site's win probabilities. Games already played count with their real results. Each simulation produces a poll; the projection is the spread of ranks across them.
+2. A linear model learns how voters move a team from one poll to the next, separately for ranked and unranked teams. Inputs: this week's vote share (points ÷ 25 × voters), our rating, wins, losses, whether the team avoided a loss, upset wins (weighted by how unlikely), votes held by the teams it beat, bad losses (weighted by how likely the win was), and the margin against expectation. A win moves a team less the closer it already is to every vote. Noise is drawn from the model's real misses on similar teams: by rank or votes, and by whether the week was quiet, had a win that mattered, or had a loss.
+3. The week's games are simulated 4,000 times from this site's win probabilities. Games already played count with their real results. Each simulation produces a poll; the projection is the spread of ranks across them. In 60% of them, ranked teams that did not lose keep their order, because voters mostly do that.
 
 **Backtest.** Each of 2021–22 to 2025–26 was held out in turn: the model was fit on the other seasons, then every week of the held-out season was projected before its games (87 weeks a league). Baselines: "no change" (next poll = this poll) and "persistence" (how often a team at each rank stayed in the top 25, from the other seasons).
 
 | | Men | Women |
 |---|---|---|
-| Top-25 membership, Brier score (lower is better): model / persistence | 0.055 / 0.061 | 0.035 / 0.039 |
-| No. 1, Brier × 100: model / persistence | 0.72 / 0.74 | 0.23 / 0.19 |
+| Top-25 membership, Brier score (lower is better): model / persistence | 0.050 / 0.061 | 0.033 / 0.039 |
+| No. 1, Brier × 100: model / persistence | 0.64 / 0.74 | 0.15 / 0.19 |
 | Top 25 named correctly, per week: model / no change | 22.7 / 22.7 | 23.6 / 23.6 |
-| Rank miss for teams ranked both weeks: model / no change | 2.63 / 2.56 | 1.75 / 1.74 |
-| Real rank inside the 80% range | 81% | 84% |
+| Rank miss for teams ranked both weeks: model / no change | 2.54 / 2.55 | 1.69 / 1.74 |
+| Real rank inside the 80% range | 84% | 86% |
 
-The model beats persistence on top-25 chances in all 10 league-seasons. It does not beat "no change" as a single best guess of rank: most teams barely move, and the value is in the probabilities. Known weakness: teams on the bubble are underrated. Teams given a 20–40% chance of making the top 25 made it about 45% of the time. The women's No. 1 chance is less sharp than "the No. 1 stays No. 1", which held almost every week in 2022–2024.
+The model beats persistence on top-25 chances in all 10 league-seasons. It does not beat "no change" as a single best guess of rank: most teams barely move, and the value is in the probabilities. Known weakness: ranked 16–20 teams that lose are still overrated (81% to stay, 74% stayed), and unranked teams with at least 1% of the points that do not lose are still underrated (34% to get in, 42% did).
+
+**Change of 2026-12-25.** Kalshi's prices showed the earlier model was wrong near the cutoffs: it had a No. 24 with no loss that week at 39% to stay ranked, and No. 24 and 25 teams like it had stayed 83 times in 86. Log loss per poll on held-out men's seasons, averaged before and after the week's games (lower is better; about 40 variants were compared on the same seasons, so expect somewhat less in future):
+
+| | No. 1 | Top 2 | Top 3 | Top 5 | Top 10 | Top 25 |
+|---|---|---|---|---|---|---|
+| Before | 1.10 | 1.67 | 2.19 | 3.57 | 4.54 | 10.01 |
+| After | 1.06 | 1.58 | 2.08 | 3.27 | 3.95 | 8.00 |
+| Seasons better | 4 of 5 | 5 of 5 | 4 of 5 | 5 of 5 | 5 of 5 | 5 of 5 |
+
+On the first six polls of 2026–27, not used to fit the model or set its constants (though we looked at them along the way), it was better overall (sum 28.5 against 29.7) but worse for the top 5 (6.6 against 5.7).
 
 Each projection the site shows is stored (`poll_projections`) and scored on the Model page when its poll comes out.
 
@@ -341,7 +351,7 @@ uv run ncaab futures --backtest       # score the model on past seasons (no pric
 
 **Our chance.**
 
-- AP poll: the poll projection above. Chances for No. 1 and the top 2, 3 and 5 get a correction fitted on 2021–22 to 2025–26. Before it, a team just outside the top 5 got in 28% of the time and was given 41%; after it, 33% (held-out seasons). It did not help top 10 or top 25, which are left alone.
+- AP poll: the poll projection above, as it is.
 - Conferences: the remaining conference games and the bracket are simulated 20,000 times. Strength is the same 50/50 blend of stats and line ratings as game projections, plus random drift before March (1.5 points at 74 days). Seeding ties are broken at random. Tournament prices stop once the tournament starts.
 - Range: the chance from each rating alone, including CollegeBasketballData's own rating (1 API call a day). Our two ratings can miss the same way; the third is a check, and never changes our chance.
 
@@ -354,7 +364,7 @@ uv run ncaab futures --backtest       # score the model on past seasons (no pric
 | Regular season | 1.28 | 0.94 | 0.47 | 0.14 | 2.63 |
 | Tournament | 1.73 | 1.68 | 1.59 | 1.55 | 2.63 |
 
-**Replay, as of 2026-12-25** (four AP polls from November and December 2026 and the five March 2026 tournaments; most earlier poll contracts had no usable price): on 111 contracts our miss was 0.049 and Kalshi's 0.050, no clear difference. 23 paper bets were expected to make $3.59 and made −$0.07. **The model has not been shown to beat Kalshi's prices.**
+**Replay, as of 2026-12-25** (four AP polls from November and December 2026 and the five March 2026 tournaments; most earlier poll contracts had no usable price): on 109 contracts our miss was 0.039 and Kalshi's 0.051, a gap within the noise of nine events. 16 paper bets were expected to make $2.32 and made $1.13. The poll model was changed after looking at this season's prices, so this is not an independent test. **The model has not been shown to beat Kalshi's prices**; the live record will tell.
 
 ## Report card and weekly tuning
 

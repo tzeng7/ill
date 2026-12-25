@@ -1,17 +1,31 @@
 """Next week's AP Top 25: how the poll moves, learned from past polls, then simulated.
 
-Model. For each team, next poll's vote share (points / (25 x voters)) is a
-linear function of this poll's share, our rating, and the week's results:
+Model. For each team, next poll's vote share (points / (25 x voters)) is a linear
+function of this poll's share, our rating, and the week's results. Ranked and unranked
+teams each get their own coefficients, because voters treat them differently: a ranked
+team that does not lose nearly always keeps its place, however few points it has.
 
     share_next = b0 + b1*share + b2*rating + b3*(share>0) + b4*wins + b5*losses
-               + b6*upset_wins + b7*bad_losses + b8*surprise + b9*losses*share + noise
+               + b6*upset_wins + b7*bad_losses + b8*surprise + b9*losses*share
+               + b10*(no loss) + b11*beat_votes + b12*(lost)*rating + noise
 
-- upset_wins: sum over wins of (1 - our pre-game win chance); beating a better team counts more
+- upset_wins: sum over wins of (1 - our pre-game win chance), times room; beating a better
+  team counts more
 - bad_losses: sum over losses of our pre-game win chance; losing a game you should win costs more
 - surprise: sum of (actual - predicted margin) / 10, how much better or worse than expected
+- beat_votes: sum over wins of the opponent's current share, times room; voters reward
+  beating teams they rank
+- room: 1 - this poll's share. No. 1 already has nearly every vote, so a big win cannot
+  lift it; without this, No. 1 to 3 were projected worse than before
 - rating: our adj_em before the week, in units of 10 points
-- noise: normal, with its SD estimated from the residuals per group of current rank and
-  whether the team lost that week
+- noise: a miss drawn from the real ones of similar teams in past polls (rank group, or
+  votes when unranked, and whether the team lost, had a quiet week, or won something
+  that mattered). Real misses are mostly small with a few big ones, which a normal curve
+  gets wrong.
+
+Voters also rank by hand, not by points: ranked teams that did not lose mostly keep their
+order. So in HOLD of the simulated polls those teams keep it: the simulated shares stay as
+drawn, but the largest goes to the best-ranked of them, and so on.
 
 Coefficients come from every pair of consecutive regular-season polls in the
 stored seasons (`fit_model`). Projection (`project`) simulates the week's
@@ -36,7 +50,7 @@ import pandas as pd
 from . import ratings
 
 FEATURES = ["share", "rating", "in_poll", "wins", "losses", "upset_wins", "bad_losses", "surprise",
-            "loss_x_share"]
+            "loss_x_share", "no_loss", "beat_votes", "loss_x_rating"]
 TOP_RATED = 60
 N_SIMS = 4000
 
@@ -87,7 +101,7 @@ def features(cands: pd.DataFrame, games: pd.DataFrame, margins: np.ndarray, sd: 
     """Feature matrix, one row per candidate, for one set of game margins.
 
     cands: index team_id, columns share, rating, in_poll. games: team-level rows
-    (team_id, pred_margin), one per team per game; margins: that team's margin.
+    (team_id, pred_margin, opp_share), one per team per game; margins: that team's margin.
     """
     return _Features(cands, games, sd)(margins)
 
@@ -102,6 +116,7 @@ class _Features:
         self.keep, self.idx = keep, self.idx[keep].astype(int)
         self.pred = games["pred_margin"].to_numpy()[keep]
         self.p = _phi(self.pred / sd)
+        self.opp_share = games["opp_share"].to_numpy(dtype=float)[keep]
         self.n = len(cands)
         self.base = cands[["share", "rating", "in_poll"]].to_numpy(dtype=float)
 
@@ -110,8 +125,10 @@ class _Features:
         won = m > 0
         b = lambda w: np.bincount(self.idx, weights=w, minlength=self.n)
         wins, losses = b(won.astype(float)), b((~won).astype(float))
-        X = np.c_[self.base, wins, losses, b(np.where(won, 1 - self.p, 0.0)),
-                  b(np.where(~won, self.p, 0.0)), b((m - self.pred) / 10), losses * self.base[:, 0]]
+        room = 1 - self.base[:, 0]
+        X = np.c_[self.base, wins, losses, b(np.where(won, 1 - self.p, 0.0)) * room,
+                  b(np.where(~won, self.p, 0.0)), b((m - self.pred) / 10), losses * self.base[:, 0],
+                  losses == 0, b(np.where(won, self.opp_share, 0.0)) * room, (losses > 0) * self.base[:, 1]]
         return X
 
 
@@ -135,6 +152,7 @@ def week_setup(con: duckdb.DuckDBPyConnection, season: int, poll: pd.DataFrame, 
     cands["ap_rank"] = poll["rank"].reindex(ids).fillna(0).astype(int)
     g = games[games["team_id"].isin(ids)].copy()
     g["pred_margin"] = game_predictions(f, g)
+    g["opp_share"] = poll["share"].reindex(g["opponent_id"]).fillna(0.0).to_numpy()
     return cands, g.dropna(subset=["pred_margin"])
 
 
@@ -172,44 +190,63 @@ def training_rows(con: duckdb.DuckDBPyConnection, seasons: list[int], sd: float)
 
 @dataclass
 class Model:
-    coef: np.ndarray                   # intercept first, then FEATURES
-    band_sd: np.ndarray                # residual SD per noise group (_noise_group)
+    coef: np.ndarray                   # row 0 ranked teams, row 1 unranked; intercept first, then FEATURES
+    misses: list[np.ndarray]           # real minus fitted share, per noise group (_noise_group)
     n: int
 
 
-RANK_GROUPS = [0, 5, 15, 25]          # noise groups: top 5, 6-15, 16-25, others (votes or unranked)
+RANK_GROUPS = [5, 15, 25]             # noise groups of ranked teams: top 5, 6-15, 16-25
+VOTE_GROUPS = [0.02, 0.005]           # and of unranked ones: at least 2% of the points, 0.5%, less
+N_GROUPS = 3 * (len(RANK_GROUPS) + len(VOTE_GROUPS) + 1)
+HOLD = 0.6                            # best of 0.3 to 1 on held-out seasons; 0.5 to 0.7 score the same
+QUIET_UPSET, QUIET_VOTES = 0.2, 0.05  # a quiet week: no loss, and upset_wins and beat_votes below these
+MIN_GROUP = 20                        # a smaller group uses everyone's misses
 
 
-def _noise_group(rank: np.ndarray, losses: np.ndarray) -> np.ndarray:
-    """Noise group: current AP rank group x whether the team lost a game this week.
+def _noise_group(rank: np.ndarray, X: np.ndarray) -> np.ndarray:
+    """Noise group: rank (votes when unranked) x the week: quiet, a win that mattered, or a loss.
 
-    Voters barely move a team that won as expected, and the top teams least of all;
-    losses cause the big moves.
+    X: columns FEATURES. Voters hardly move an idle team or one that beat a weak opponent.
     """
-    r = np.where(np.asarray(rank) >= 1, rank, 99)
-    band = np.digitize(r, RANK_GROUPS[1:], right=True)
-    return band * 2 + (np.asarray(losses) > 0)
+    rank = np.asarray(rank)
+    share, losses, upset, votes_won = (X[:, FEATURES.index(c)] for c in ("share", "losses", "upset_wins", "beat_votes"))
+    week = np.where(losses > 0, 2, np.where((upset < QUIET_UPSET) & (votes_won < QUIET_VOTES), 0, 1))
+    ranked = np.digitize(rank, RANK_GROUPS, right=True)
+    votes = len(RANK_GROUPS) + (share[..., None] < np.array(VOTE_GROUPS)).sum(-1)
+    return np.where(rank >= 1, ranked, votes) * 3 + week
 
 
 def fit_model(rows: pd.DataFrame, ridge: float = 1.0) -> Model:
     X = np.c_[np.ones(len(rows)), rows[FEATURES].to_numpy(dtype=float)]
     y = rows["target"].to_numpy(dtype=float)
+    rank = rows["ap_rank"].to_numpy()
     pen = ridge * np.eye(X.shape[1])
-    pen[0, 0] = 0.0
-    coef = np.linalg.solve(X.T @ X + pen, X.T @ y)
-    res = y - np.clip(X @ coef, 0, None)
-    grp = _noise_group(rows["ap_rank"].to_numpy(), rows["losses"].to_numpy())
-    k = len(RANK_GROUPS) * 2
-    sds = np.array([res[grp == i].std() if (grp == i).sum() > 20 else res.std() for i in range(k)])
-    return Model(coef, sds, len(rows))
+    pen[0, 0] = 1e-6                                  # not shrunk; keeps an empty group solvable
+    coef = np.array([np.linalg.solve(X[k].T @ X[k] + pen, X[k].T @ y[k]) for k in (rank >= 1, rank < 1)])
+    miss = y - np.clip(_fitted(coef, X, rank), 0, None)
+    grp = _noise_group(rank, X[:, 1:])
+    return Model(coef, [miss[grp == i] if (grp == i).sum() > MIN_GROUP else miss for i in range(N_GROUPS)], len(rows))
+
+
+def _fitted(coef: np.ndarray, X1: np.ndarray, rank: np.ndarray) -> np.ndarray:
+    return (X1 * coef[np.where(np.asarray(rank) >= 1, 0, 1)]).sum(axis=1)
 
 
 def predict_share(m: Model, X: np.ndarray, rank: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    losses = X[:, FEATURES.index("losses")]
-    return np.c_[np.ones(len(X)), X] @ m.coef, m.band_sd[_noise_group(rank, losses)]
+    """Fitted next share (at least 0) and noise group per team."""
+    return np.clip(_fitted(m.coef, np.c_[np.ones(len(X)), X], rank), 0, None), _noise_group(rank, X)
 
 
 # --- Simulation ------------------------------------------------------------------
+
+def _keep_order(nxt: np.ndarray, rank: np.ndarray, losses: np.ndarray) -> np.ndarray:
+    """The same shares, handed out in current rank order among ranked teams that did not lose."""
+    kept = np.nonzero((rank >= 1) & (losses == 0))[0]
+    kept = kept[np.argsort(rank[kept], kind="stable")]
+    out = nxt.copy()
+    out[kept] = np.sort(nxt[kept])[::-1]
+    return out
+
 
 def simulate(m: Model, cands: pd.DataFrame, g: pd.DataFrame, sd: float, n: int = N_SIMS,
              seed: int = 0, pin_known: bool = False) -> pd.DataFrame:
@@ -235,8 +272,14 @@ def simulate(m: Model, cands: pd.DataFrame, g: pd.DataFrame, sd: float, n: int =
     tot = np.zeros(len(cands))
     for i in range(n):
         draw = np.where(fixed, low_known, low_pred + rng.normal(0, sd, len(uniq)))
-        mu, s = predict_share(m, feats(sign * draw[codes]), cur_rank)
-        nxt = np.clip(mu + rng.normal(0, 1, len(mu)) * s, 0, None)
+        X = feats(sign * draw[codes])
+        mu, grp = predict_share(m, X, cur_rank)
+        u = rng.random(len(mu))
+        miss = np.array([m.misses[k][int(v * len(m.misses[k]))] for k, v in zip(grp, u)])
+        nxt = np.clip(mu + miss, 0, None) + 1e-9 * rng.random(len(mu))     # ties (no votes) in random order
+        if rng.random() < HOLD:
+            nxt = _keep_order(nxt, cur_rank + 0.5 * rng.random(len(nxt)) * (cur_rank >= 1),   # tied ranks in random order
+                              X[:, FEATURES.index("losses")])
         r = np.empty(len(nxt), dtype=np.int16)
         r[np.argsort(-nxt)] = np.arange(1, len(nxt) + 1)
         ranks[i] = r

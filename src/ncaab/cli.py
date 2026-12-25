@@ -740,8 +740,8 @@ def cmd_futures(args) -> None:
             print(f"Conference races, seasons {past}, five dates each: log loss of the champion's chance (lower is "
                   "better) next to guessing evenly")
             print(futures.summarize_confs(futures.backtest_confs(con, past)).round(3).to_string())
-            print("\nAP poll chances, each season held out, before and after the correction:")
-            print(futures.fit_calibration(futures.poll_backtest(con, past, st.margin_sd)).round(3).to_string())
+            print("\nAP poll log loss per poll, each season held out, before ('pre') and after ('post') the games:")
+            print(futures.summarize_polls(futures.poll_backtest(con, past, st.margin_sd)).round(3).to_string())
             return
         if args.replay:
             for s in (season - 1, season):

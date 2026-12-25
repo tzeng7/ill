@@ -103,10 +103,12 @@ def test_acc_field_is_fifteen():
 
 # --- Chances and value ----------------------------------------------------------------
 
-def test_calibration_favors_teams_already_in_and_leaves_the_rest_alone():
-    p = fu.calibrate([0.44, 0.44, 0.0, 1.0], [True, False, False, True], 5)
-    assert p[0] > 0.44 > p[1] and p[2] == 0.0 and p[3] == 1.0
-    assert (fu.calibrate([0.3, 0.7], [True, False], 25) == [0.3, 0.7]).all()
+def test_poll_chances_split_exact_ranks():
+    sim = pd.DataFrame({"p_1": [0.7, 0.3], "p_top2": [0.9, 0.6], "p_top3": [1.0, 0.8], "p_top5": 1.0, "p_top10": 1.0,
+                        "p_top25": 1.0}, index=[11, 12])
+    p = fu.price_polls(sim).set_index(["kind", "n", "team_id"])["model_p"]
+    assert p["rank", 1, 11] == 0.7 and p["rank", 2, 12] == pytest.approx(0.3) and p["rank", 3, 11] == pytest.approx(0.1)
+    assert p["top", 5, 12] == 1.0
 
 
 def test_value_picks_the_better_side_after_the_fee():

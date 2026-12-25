@@ -22,15 +22,15 @@ def game(gid, a, b, pred_a):
     """Both rows of one game: a vs b with a predicted margin for a."""
     return pd.DataFrame({"game_id": [gid, gid], "team_id": [a, b], "opponent_id": [b, a],
                          "is_home": [True, False], "neutral_site": [False, False],
-                         "pred_margin": [pred_a, -pred_a]})
+                         "pred_margin": [pred_a, -pred_a], "opp_share": [0.0, 0.0]})
 
 
 def model():
     # share_next = share - 0.3 * losses: only results move teams; tiny noise
-    coef = np.zeros(len(pp.FEATURES) + 1)
-    coef[1 + pp.FEATURES.index("share")] = 1.0
-    coef[1 + pp.FEATURES.index("losses")] = -0.3
-    return pp.Model(coef, np.full(len(pp.RANK_GROUPS) * 2, 1e-4), 0)
+    coef = np.zeros((2, len(pp.FEATURES) + 1))
+    coef[:, 1 + pp.FEATURES.index("share")] = 1.0
+    coef[:, 1 + pp.FEATURES.index("losses")] = -0.3
+    return pp.Model(coef, [np.array([-1e-4, 1e-4])] * pp.N_GROUPS, 0)
 
 
 def test_features_count_results_per_team():
@@ -63,3 +63,55 @@ def test_both_rows_of_a_game_share_one_draw():
     c = cands(6)
     sim = pp.simulate(model(), c, game(1, 3, 4, 0.0), 10.0, n=400)
     assert (sim.loc[5, ["rank_lo", "rank_med", "rank_hi"]] == 4).all()
+
+
+def test_votes_of_beaten_teams_count_only_after_a_win():
+    c = cands(4)
+    c["share"] = [0.6, 0.9, 1.0, 0.0]
+    g = pd.concat([game(1, 1, 2, 5.0).assign(opp_share=[0.9, 0.6]), game(2, 3, 4, 5.0).assign(opp_share=[0.5, 1.0])])
+    col = {f: i for i, f in enumerate(pp.FEATURES)}
+    X = pp.features(c, g, np.array([3.0, -3.0, 3.0, -3.0]), 10.0)  # teams 1 and 3 win
+    assert X[0, col["beat_votes"]] == pytest.approx(0.9 * 0.4) and X[1, col["beat_votes"]] == 0.0
+    assert X[2, col["beat_votes"]] == 0.0 and X[2, col["upset_wins"]] == 0.0      # every vote already: no room
+    assert X[:, col["no_loss"]].tolist() == [1, 0, 1, 0]
+    assert X[1, col["loss_x_rating"]] == pytest.approx(c.loc[2, "rating"]) and X[0, col["loss_x_rating"]] == 0
+
+
+def test_noise_groups_split_by_rank_votes_and_week():
+    X = np.zeros((10, len(pp.FEATURES)))
+    col = {f: i for i, f in enumerate(pp.FEATURES)}
+    X[:, col["share"]] = [1, .9, .8, .05, .03, .01, .001, .001, .8, .8]
+    X[7, col["losses"]] = 1                                       # lost
+    X[8, col["upset_wins"]] = 0.5                                 # won a game it might have lost
+    X[9, col["beat_votes"]] = 0.1                                 # beat a team voters like
+    grp = pp._noise_group(np.array([1, 5, 6, 25, 0, 0, 0, 0, 6, 6]), X)
+    assert grp.tolist() == [0, 0, 3, 6, 9, 12, 15, 17, 4, 4] and grp.max() < pp.N_GROUPS
+
+
+def test_ranked_and_unranked_teams_are_fitted_apart():
+    # Ranked teams keep their share; unranked ones lose all of it.
+    rng = np.random.default_rng(0)
+    rows = pd.DataFrame(0.0, index=range(400), columns=pp.FEATURES)
+    rows["share"], rows["ap_rank"] = rng.uniform(0, 1, 400), np.arange(400) % 2 * 10
+    rows["target"] = np.where(rows["ap_rank"] > 0, rows["share"], 0.0)
+    m = pp.fit_model(rows, ridge=1e-6)
+    X = np.zeros((2, len(pp.FEATURES)))
+    X[:, pp.FEATURES.index("share")] = 0.5
+    mu, _ = pp.predict_share(m, X, np.array([10, 0]))
+    assert mu == pytest.approx([0.5, 0.0], abs=1e-3)
+
+
+def test_unbeaten_ranked_teams_can_keep_their_order():
+    nxt = np.array([0.5, 0.9, 0.7, 0.8, 0.6])
+    out = pp._keep_order(nxt, np.array([1, 2, 3, 0, 4]), np.array([0, 0, 1, 0, 0]))
+    assert out.tolist() == [0.9, 0.6, 0.7, 0.8, 0.5]              # team 3 lost and team 4 is unranked: untouched
+
+
+def test_tied_ranks_are_treated_alike():
+    c = cands(30)
+    c.loc[8:9, ["share", "rating", "ap_rank"]] = [0.7, 2.2, 8]
+    m = model()
+    m.misses[:] = [np.linspace(-0.1, 0.1, 41)] * pp.N_GROUPS
+    sim = pp.simulate(m, c, game(1, 29, 30, 0.0), 10.0, n=3000)
+    assert sim.loc[8, "p_top5"] == pytest.approx(sim.loc[9, "p_top5"], abs=0.03)
+    assert abs(sim.loc[8, "exp_share"] - sim.loc[9, "exp_share"]) < 0.005

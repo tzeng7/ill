@@ -2,9 +2,7 @@
 
 Two models:
 
-- AP poll contracts use the poll projection (ncaab.pollproj). Its chances for No. 1,
-  top 2, top 3 and top 5 are corrected first (`calibrate`): on past seasons it gave
-  teams just outside the cut too much chance of getting in.
+- AP poll contracts use the poll projection (ncaab.pollproj) as it is.
 - Conference contracts simulate the rest of the conference schedule, then the
   tournament bracket. Team strength averages the stats ratings and the ratings
   fitted to betting lines, the same 50/50 blend as game projections. Each
@@ -18,8 +16,8 @@ each price.
 
 model_lo and model_hi are the lowest and highest chance across versions of the model:
 the blend, stats ratings alone, line ratings alone, and an outside rating alone
-(CollegeBasketballData's, live prices only: past ones are not kept); for polls, before
-and after the correction. A value that disappears in one version depends on one rating
+(CollegeBasketballData's, live prices only: past ones are not kept). Polls have one
+version, so no range. A value that disappears in one version depends on one rating
 being right. The outside rating is there because both of ours can miss the same way. It
 is one more opinion, not a guarantee: on 2026-12-25 KenPom and Torvik had Indiana 2nd in
 the Big Ten, this one had it 3rd, and ours had it 4th and 5th.
@@ -48,12 +46,8 @@ DRIFT = 0.021
 MIN_EDGE = 0.03             # paper bets need this much expected profit per $1 contract, after the fee
 MAX_SPREAD = 0.20           # a wider bid-ask gap is not a usable market price
 OUTSIDE_DAYS = 3
+POLL_COLS = {1: "p_1", 2: "p_top2", 3: "p_top3", 5: "p_top5", 10: "p_top10", 25: "p_top25"}
 QUOTE_HOUR = 12             # replayed prices are taken at 12:00 UTC, about when the daily job runs
-
-# P(top N) correction for N <= 5: logit(p') = a + b logit(p) + c * (in the top N now).
-# Fitted on 2022-26 projections made before and after the week's games (`fit_calibration`).
-# Top 10 and top 25 did not improve on held-out seasons, so they are left alone.
-CALIBRATION = {1: (-0.51, 1.14, 1.50), 2: (-0.30, 1.17, 0.88), 3: (-0.58, 1.00, 1.36), 5: (-0.46, 0.94, 0.89)}
 
 
 # --- Conference race and tournament ----------------------------------------------
@@ -210,37 +204,13 @@ def price_conf(con: duckdb.DuckDBPyConnection, season: int, conf: str, as_of: da
 
 # --- AP poll ------------------------------------------------------------------------
 
-def _logit(p):
-    p = np.clip(np.asarray(p, dtype=float), 0.002, 0.998)
-    return np.log(p / (1 - p))
-
-
-def calibrate(p, in_now, n: int) -> np.ndarray:
-    """Corrected P(top n). Chances the simulation puts at 0 or 1 stay there."""
-    p = np.asarray(p, dtype=float)
-    if n not in CALIBRATION:
-        return p
-    a, b, c = CALIBRATION[n]
-    q = 1 / (1 + np.exp(-(a + b * _logit(p) + c * np.asarray(in_now, dtype=float))))
-    return np.where((p <= 0) | (p >= 1), p, q)
-
-
 def price_polls(sim: pd.DataFrame) -> pd.DataFrame:
     """Chances per team, kind and n from a poll projection (pollproj.project()["sim"])."""
-    rank = sim["ap_rank"].to_numpy()
-    raw = {n: sim[c].to_numpy() for n, c in
-           ((1, "p_1"), (2, "p_top2"), (3, "p_top3"), (5, "p_top5"), (10, "p_top10"), (25, "p_top25"))}
-    cal = {n: calibrate(p, (rank >= 1) & (rank <= n), n) for n, p in raw.items()}
-    out = []
-    add = lambda kind, n, p, q: out.append(pd.DataFrame(
-        {"team_id": sim.index, "kind": kind, "n": n, "model_p": p,
-         "model_lo": np.minimum(p, q), "model_hi": np.maximum(p, q)}))
-    for n in (5, 10, 25):
-        add("top", n, cal[n], raw[n])
-    for n in (1, 2, 3):
-        exact = lambda d: d[1] if n == 1 else np.clip(d[n] - d[n - 1], 0, 1)
-        add("rank", n, exact(cal), exact(raw))
-    return pd.concat(out, ignore_index=True)
+    top = {n: sim[c].to_numpy() for n, c in POLL_COLS.items()}
+    p = {("top", n): top[n] for n in (5, 10, 25)} | {("rank", 1): top[1]}
+    p |= {("rank", n): np.clip(top[n] - top[n - 1], 0, 1) for n in (2, 3)}          # exactly n
+    return pd.concat([pd.DataFrame({"team_id": sim.index, "kind": k, "n": n, "model_p": q, "model_lo": q, "model_hi": q})
+                      for (k, n), q in p.items()], ignore_index=True)
 
 
 # --- Pricing contracts ------------------------------------------------------------------
@@ -362,7 +332,7 @@ def summarize_confs(b: pd.DataFrame) -> pd.DataFrame:
 
 
 def poll_backtest(con: duckdb.DuckDBPyConnection, seasons: list[int], sd: float, n: int = 1000) -> pd.DataFrame:
-    """Uncorrected P(top N) for each season from a poll model fitted on the others: projected
+    """P(top N) for each season from a poll model fitted on the others: projected
     before the week's games ("pre") and once they are all played ("post")."""
     rows = pollproj.training_rows(con, seasons, sd)
     out = []
@@ -376,48 +346,25 @@ def poll_backtest(con: duckdb.DuckDBPyConnection, seasons: list[int], sd: float,
                                            pollproj._past_games(con, s, da, db_), prior)
             except ValueError:                              # before the first games
                 continue
+            lost = g["margin"].lt(0).groupby(g["team_id"]).any()
             for when in ("pre", "post"):
                 sim = pollproj.simulate(m, c, g, sd, n=n, seed=wb, pin_known=when == "post")
                 nxt = b["rank"].reindex(sim.index).fillna(0)
-                for k, col in ((1, "p_1"), (2, "p_top2"), (3, "p_top3"), (5, "p_top5"), (10, "p_top10"), (25, "p_top25")):
+                for k, col in POLL_COLS.items():
                     out.append(pd.DataFrame({"season": s, "week": wb, "when": when, "n": k, "p": sim[col].to_numpy(),
-                                             "rank": sim["ap_rank"].to_numpy(), "y": nxt.between(1, k).to_numpy(float)}))
+                                             "rank": sim["ap_rank"].to_numpy(), "lost": lost.reindex(sim.index).fillna(False).to_numpy(bool),
+                                             "y": nxt.between(1, k).to_numpy(float)}))
     return pd.concat(out, ignore_index=True)
 
 
-def fit_calibration(b: pd.DataFrame) -> pd.DataFrame:
-    """Coefficients per N on all seasons, and held-out log loss (each season scored with
-    coefficients from the others) before and after the correction, on the teams near the cut."""
-    def solve(d):
-        X, y = np.c_[np.ones(len(d)), _logit(d["p"]), d["in_now"]], d["y"].to_numpy()
-        b0 = w = np.array([0.0, 1.0, 0.0])
-        for _ in range(40):                                 # Newton, pulled lightly toward "no change"
-            q = 1 / (1 + np.exp(-X @ w))
-            w = w - np.linalg.solve((X.T * (q * (1 - q))) @ X + np.eye(3), X.T @ (q - y) + (w - b0))
-        return w
-
-    def ll(p, y):
-        p = np.clip(p, 0.002, 0.998)
-        return -(y * np.log(p) + (1 - y) * np.log(1 - p))
-    out = []
-    for k, d in b.groupby("n"):
-        d = d.assign(in_now=((d["rank"] >= 1) & (d["rank"] <= k)).astype(float))
-        d = d[d["p"].between(0.001, 0.999) | ((d["rank"] >= 1) & (d["rank"] <= k + 5))]
-        q = np.zeros(len(d))
-        for s in d["season"].unique():
-            te = (d["season"] == s).to_numpy()
-            w = solve(d[~te])
-            q[te] = 1 / (1 + np.exp(-np.c_[np.ones(te.sum()), _logit(d["p"][te]), d["in_now"][te]] @ w))
-        raw, new = ll(d["p"].to_numpy(), d["y"].to_numpy()), ll(q, d["y"].to_numpy())
-        by = pd.DataFrame({"s": d["season"].to_numpy(), "raw": raw, "new": new}).groupby("s").mean()
-        a, bb, c = solve(d)
-        nxt = (d["rank"] == k + 1).to_numpy()
-        out.append({"n": k, "teams": len(d), "ll_raw": raw.mean(), "ll_corrected": new.mean(),
-                    "seasons_better": f"{(by.new < by.raw).sum()}/{len(by)}", "a": a, "b": bb, "c": c,
-                    "next_team_raw": d["p"][nxt].mean() if nxt.any() else np.nan,
-                    "next_team_corrected": q[nxt].mean() if nxt.any() else np.nan,
-                    "next_team_actual": d["y"][nxt].mean() if nxt.any() else np.nan})
-    return pd.DataFrame(out).set_index("n")
+def summarize_polls(b: pd.DataFrame) -> pd.DataFrame:
+    """poll_backtest per N: log loss summed over a poll's candidates, before and after the week's
+    games, and how often an unbeaten team last inside the cut stayed (after the games)."""
+    p = b["p"].clip(0.002, 0.998)
+    b = b.assign(ll=-(b["y"] * np.log(p) + (1 - b["y"]) * np.log(1 - p)))
+    out = b.groupby(["n", "when", "season", "week"])["ll"].sum().groupby(["n", "when"]).mean().unstack()
+    last = b[(b["when"] == "post") & (b["rank"] == b["n"]) & ~b["lost"]].groupby("n")
+    return out.assign(last_in_teams=last.size(), last_in_said=last["p"].mean(), last_in_stayed=last["y"].mean())
 
 
 # --- Replay: past Kalshi prices against the model as of then ------------------------------------
