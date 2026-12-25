@@ -262,7 +262,7 @@ def _keep_order(nxt: np.ndarray, rank: np.ndarray, losses: np.ndarray, big_win: 
 
 
 def simulate(m: Model, cands: pd.DataFrame, g: pd.DataFrame, sd: float, n: int = N_SIMS,
-             seed: int = 0, pin_known: bool = False) -> pd.DataFrame:
+             seed: int = 0, pin_known: bool = False, hold: float | None = None) -> pd.DataFrame:
     """Distribution of the next poll's rank per candidate.
 
     Each game is drawn once per simulation, so both teams' rows see the same
@@ -290,7 +290,7 @@ def simulate(m: Model, cands: pd.DataFrame, g: pd.DataFrame, sd: float, n: int =
         u = rng.random(len(mu))
         miss = np.array([m.misses[k][int(v * len(m.misses[k]))] for k, v in zip(grp, u)])
         nxt = np.clip(mu + miss, 0, None) + 1e-9 * rng.random(len(mu))     # ties (no votes) in random order
-        if rng.random() < HOLD:
+        if rng.random() < (HOLD if hold is None else hold):
             nxt = _keep_order(nxt, cur_rank + 0.5 * rng.random(len(nxt)) * (cur_rank >= 1),   # tied ranks in random order
                               X[:, FEATURES.index("losses")], _beaten_share(X) >= BIG_WIN)
         r = np.empty(len(nxt), dtype=np.int16)
@@ -306,6 +306,23 @@ def simulate(m: Model, cands: pd.DataFrame, g: pd.DataFrame, sd: float, n: int =
     out["rank_med"] = np.median(ranks, axis=0)
     out["rank_hi"] = np.percentile(ranks, 90, axis=0)
     return out.sort_values("exp_share", ascending=False)
+
+
+REFITS = 40
+
+
+def refits(rows: pd.DataFrame, cands: pd.DataFrame, g: pd.DataFrame, sd: float, k: int = REFITS, n: int = 1000) -> list[pd.DataFrame]:
+    """The projection again from k models, each fitted on past polls redrawn with replacement and
+    with HOLD at 0.5, 0.6 or 0.7, which score the same. Their spread is how much our chances
+    depend on the polls we happened to learn from. Games use the same draws in every refit, so
+    the spread is not simulation noise."""
+    rng = np.random.default_rng(0)
+    polls = list(rows.groupby(["season", "week"]).indices.values())
+    out = []
+    for i in range(k):
+        pick = np.concatenate([polls[j] for j in rng.integers(0, len(polls), len(polls))])
+        out.append(simulate(fit_model(rows.iloc[pick]), cands, g, sd, n=n, pin_known=True, hold=HOLD + (i % 3 - 1) / 10))
+    return out
 
 
 # --- Backtest --------------------------------------------------------------------
@@ -441,5 +458,5 @@ def project(con: duckdb.DuckDBPyConnection, season: int, sd: float, now: datetim
     # played games: pin the result by giving the simulation no noise on them
     g = g.merge(played[["game_id", "team_id", "margin"]], on=["game_id", "team_id"], how="left")
     sim = simulate(m, cands, g, sd, n, pin_known=True)
-    return {"poll_week": int(wa), "poll_date": da, "next_poll": nxt, "model": m, "sim": sim, "games": g,
+    return {"poll_week": int(wa), "poll_date": da, "next_poll": nxt, "model": m, "sim": sim, "games": g, "cands": cands, "rows": rows, "sd": sd,
             "train_seasons": train, "train_rows": int(m.n)}

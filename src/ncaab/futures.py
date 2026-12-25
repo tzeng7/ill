@@ -46,7 +46,7 @@ DRIFT = 0.021
 MIN_EDGE = 0.03             # paper bets need this much expected profit per $1 contract, after the fee
 MAX_SPREAD = 0.20           # a wider bid-ask gap is not a usable market price
 OUTSIDE_DAYS = 3
-REPLAY_VERSION = 3          # raise it when a model behind these chances changes: the replay is then rebuilt
+REPLAY_VERSION = 4          # raise it when a model behind these chances changes: the replay is then rebuilt
 POLL_COLS = {1: "p_1", 2: "p_top2", 3: "p_top3", 5: "p_top5", 10: "p_top10", 25: "p_top25"}
 QUOTE_HOUR = 12             # replayed prices are taken at 12:00 UTC, about when the daily job runs
 
@@ -205,13 +205,28 @@ def price_conf(con: duckdb.DuckDBPyConnection, season: int, conf: str, as_of: da
 
 # --- AP poll ------------------------------------------------------------------------
 
-def price_polls(sim: pd.DataFrame) -> pd.DataFrame:
-    """Chances per team, kind and n from a poll projection (pollproj.project()["sim"])."""
+def _poll_chances(sim: pd.DataFrame) -> pd.DataFrame:
     top = {n: sim[c].to_numpy() for n, c in POLL_COLS.items()}
     p = {("top", n): top[n] for n in (5, 10, 25)} | {("rank", 1): top[1]}
     p |= {("rank", n): np.clip(top[n] - top[n - 1], 0, 1) for n in (2, 3)}          # exactly n
-    return pd.concat([pd.DataFrame({"team_id": sim.index, "kind": k, "n": n, "model_p": q, "model_lo": q, "model_hi": q})
-                      for (k, n), q in p.items()], ignore_index=True)
+    return pd.concat([pd.DataFrame({"team_id": sim.index, "kind": k, "n": n, "p": q}) for (k, n), q in p.items()],
+                     ignore_index=True)
+
+
+def price_polls(sim: pd.DataFrame, refits: list[pd.DataFrame] = ()) -> pd.DataFrame:
+    """Chances per team, kind and n from a poll projection (pollproj.project()["sim"]), with the
+    range that holds 90% of the refits. Without refits the range is the chance itself."""
+    key = ["team_id", "kind", "n"]
+    d = _poll_chances(sim).rename(columns={"p": "model_p"})
+    if not len(refits):
+        return d.assign(model_lo=d["model_p"], model_hi=d["model_p"])
+    q = pd.concat([_poll_chances(r) for r in refits]).groupby(key)["p"].quantile([0.05, 0.95]).unstack()
+    q = q.reindex(pd.MultiIndex.from_frame(d[key]))
+    return d.assign(model_lo=np.minimum(d["model_p"], q[0.05].to_numpy()), model_hi=np.maximum(d["model_p"], q[0.95].to_numpy()))
+
+
+def _priced_polls(proj: dict) -> pd.DataFrame:
+    return price_polls(proj["sim"], pollproj.refits(proj["rows"], proj["cands"], proj["games"], proj["sd"]))
 
 
 # --- Pricing contracts ------------------------------------------------------------------
@@ -265,7 +280,7 @@ def update(con: duckdb.DuckDBPyConnection, season: int, margin_sd: float, as_of:
         if proj is not None and proj["next_poll"] > now - timedelta(hours=12):
             c = kalshi.fetch_polls(season, proj["next_poll"].date(), ids, get)
             if not c.empty:
-                frames.append(attach(c, price_polls(proj["sim"]), ["kind", "n"]))
+                frames.append(attach(c, _priced_polls(proj), ["kind", "n"]))
     except Exception as e:                                   # one half failing leaves the other
         errors.append(f"AP poll: {type(e).__name__}: {e}")
     try:
@@ -396,7 +411,7 @@ def replay(con: duckdb.DuckDBPyConnection, season: int, margin_sd: float, now: d
         except ValueError:                                  # no games yet
             continue
         c = kalshi._concat([kalshi.rows(e, kalshi._markets(e["event_ticker"], get), ids, season) for e in ev])
-        stored += _replay_prices(con, attach(c, price_polls(proj["sim"]), ["kind", "n"]), when, get)
+        stored += _replay_prices(con, attach(c, _priced_polls(proj), ["kind", "n"]), when, get)
         log(f"replayed AP poll of {day:%b %d}")
     for conf in CONFS:
         event = next(e for e in kalshi.conf_events(season) if e["conference"] == conf and e["kind"] == "tourney")
@@ -480,7 +495,7 @@ def accuracy(d: pd.DataFrame) -> dict | None:
 
 def paper_bets(d: pd.DataFrame) -> pd.DataFrame:
     """One $1-payout contract, bought the first time its value passes MIN_EDGE and is positive in
-    every version of the model. Buys at the ask (or 1 - bid for No) and pays the taker fee. At most one bet per
+    across its range. Buys at the ask (or 1 - bid for No) and pays the taker fee. At most one bet per
     contract. `moved`: how far the midpoint has since moved our way (settled bets: to the last price)."""
     out = []
     for t, g in d[d["usable"]].groupby("ticker"):
@@ -545,7 +560,7 @@ def page(con: duckdb.DuckDBPyConnection, season: int) -> dict | None:
     """The latest live prices next to our chances, by market, and the evals. None before the first fetch.
 
     `value` marks a contract that passes the paper-bet rule: at least MIN_EDGE expected profit
-    after the fee, still positive in every version of the model, bid-ask gap up to MAX_SPREAD.
+    after the fee, still positive across its range, bid-ask gap up to MAX_SPREAD.
     """
     last = con.execute("""SELECT max(quoted_at) FROM kalshi_quotes q JOIN kalshi_markets m USING (ticker)
                           WHERE source = 'live' AND season = ?""", [season]).fetchone()[0]
@@ -632,7 +647,7 @@ def text(p: dict | None, top: int = 15) -> str:
                 f"; settled {b['settled']}: profit ${b['profit']:+.2f} on ${b['spent']:.2f}, "
                 f"model expected ${b['expected_profit']:+.2f}" if b["settled"] else ""))
     rows_ = sorted(((t, m) for m in p["markets"] for t in m["teams"] if t["value"]), key=lambda x: -x[0]["edge"])
-    L += ["", f"Value at the current price (at least {MIN_EDGE:.0%} after the fee, and positive in every model version): {len(rows_)}"]
+    L += ["", f"Value at the current price (at least {MIN_EDGE:.0%} after the fee, and positive across our range): {len(rows_)}"]
     for t, m in rows_[:top]:
         L.append(f"  {m['label']:26} {t['team'][:20]:20} {t['side']:3} at {t['price'] * 100:3.0f}c  ours "
                  f"{(t['p'] if t['side'] == 'Yes' else 1 - t['p']):4.0%}  value {t['edge'] * 100:+5.1f}c")

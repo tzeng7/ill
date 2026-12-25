@@ -9,31 +9,44 @@ NAMES = {i: f"Team{i}" for i in range(1, 40)}
 
 
 def past(rows):
-    return pd.DataFrame(rows, columns=["week", "rank", "wins", "losses", "next"]).astype({"wins": float, "losses": float})
+    rows = [r if len(r) == 6 else (*r, False) for r in rows]             # last: beat a ranked team
+    return pd.DataFrame(rows, columns=["week", "rank", "wins", "losses", "next", "strong"]).astype({"wins": float, "losses": float})
 
 
-def week(losses=(), left=None, history=None, n=12):
+def week(losses=(), left=None, history=None, n=12, strong=()):
     ids = range(1, n + 1)
     t = pd.DataFrame({"rank": ids, "points": [1000 - 50 * i for i in ids], "wins": [0.0 if i in losses else 1.0 for i in ids],
-                      "losses": [1.0 if i in losses else 0.0 for i in ids]}, index=list(ids))
+                      "losses": [1.0 if i in losses else 0.0 for i in ids], "strong": [i in strong for i in ids]}, index=list(ids))
     return fw.Week(t, {i: [f"{'lost to' if i in losses else 'beat'} Foe by 9"] for i in ids}, left or {}, NAMES,
                    past([]) if history is None else history)
 
 
-def swaps(upper, lower, passed, cases):
+def swaps(upper, lower, passed, cases, strong=False, tag=""):
     return past([r for k in range(cases) for r in
-                 ((k, upper, 1, 0, lower if k < passed else upper), (k, lower, 1, 0, upper if k < passed else lower))])
+                 ((f"{tag}{k}", upper, 1, 0, lower if k < passed else upper), (f"{tag}{k}", lower, 1, 0, upper if k < passed else lower, strong))])
 
 
 def test_pass_rate_only_counts_weeks_when_neither_lost():
     d = pd.concat([swaps(10, 11, 3, 12), past([("x", 10, 0, 1, 15), ("x", 11, 1, 0, 10)])])
-    assert fw._passed(d, 10, 11) == (3, 12)
+    assert fw._passed(d, 10, 11, False, False)[:2] == (3, 12)
 
 
 def test_teams_around_the_cutoff_get_the_pass_count():
     w = week(history=swaps(10, 11, 3, 12))
     for team in (10, 11):                                      # the same event from both sides
-        assert "No. 11 moved ahead 3 of 12 times" in fw._history(w, team, "top", 10)
+        assert "moved ahead 3 of 12 times, a small sample." in fw._history(w, team, "top", 10)
+
+
+def test_a_rivals_big_win_is_compared_with_past_big_wins():
+    h = pd.concat([swaps(5, 6, 1, 20), swaps(5, 6, 9, 16, strong=True, tag="s")])
+    assert "neither beat a ranked team, the lower team moved ahead 1 of 20 times." in fw._history(week(history=h), 5, "top", 5)
+    said = fw._history(week(history=h, strong=(6,)), 5, "top", 5)
+    assert "only the lower team beat a ranked team, the lower team moved ahead 9 of 16 times" in said
+
+
+def test_few_cases_widen_to_nearby_ranks_the_same_distance_apart():
+    h = pd.concat([swaps(5, 6, 1, 8), swaps(6, 7, 2, 8, tag="b"), swaps(6, 8, 8, 8, tag="c")])
+    assert fw._passed(h, 5, 6, False, False) == (3, 16, 4, 6)
 
 
 def test_one_loss_is_not_compared_with_two():

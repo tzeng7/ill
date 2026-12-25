@@ -884,11 +884,11 @@ async function renderFutures() {
         "A miss is the average squared gap between the chance and the result (Brier score; lower is better). " +
         `A paper bet buys one $1 contract the first time its value reaches ${cents(F.min_edge)}, at the asking price plus the fee.`))),
     M.length ? h("section", null, h("h2", null, "Largest values"),
-      h("p", { class: "sub" }, `Expected profit per $1 contract after Kalshi's fee, if our chance is right. Listed when it is at least ${cents(F.min_edge)} and stays above zero in every version of our model (polls have only one). Doubt the largest ones most: check for news our model does not see, such as an injury. Values in one market often win or lose together. Past counts look only at rank, wins and losses; our chance also uses votes and opponents, so the two can differ.`),
+      h("p", { class: "sub" }, `Expected profit per $1 contract after Kalshi's fee, if our chance is right. Listed when it is at least ${cents(F.min_edge)} and stays above zero across our whole range. Doubt the largest ones most: check for news our model does not see, such as an injury. Values in one market often win or lose together. Past counts look only at rank, results and whether a team beat a ranked one; our chance also uses votes and how strong each opponent was, so the two can differ.`),
       best.length ? futuresTable(best.slice(0, 15), true) : h("p", null, "No contract qualifies at these prices.")) : "",
     M.length ? h("section", null, h("h2", null, "All markets"), h("div", { class: "filters" }, pick), box,
-      h("p", { class: "muted small" }, "Range: the lowest and highest chance when team strength comes from our stats ratings, betting-line ratings, both, or CollegeBasketballData's ratings. " +
-        "Polls have one version, so no range. A dash means neither side has value.")) : "");
+      h("p", { class: "muted small" }, "Range, conferences: the lowest and highest chance when team strength comes from our stats ratings, betting-line ratings, both, or CollegeBasketballData's ratings. " +
+        "Range, AP poll: where 90% of our chances fall when the model is refit 40 times on reshuffled past polls. It does not cover news or voters acting in a new way. A dash means neither side has value.")) : "");
   if (M.length) show(M[0].key);
 }
 

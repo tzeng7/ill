@@ -2,8 +2,9 @@
 
 A poll reason gives the team's week, who lost around the cutoff, and how often past teams in the
 same spot did what the contract needs. A conference reason gives the rating gap and schedule.
-The past counts are context, not a check on our chance: they use only rank, wins and losses, and in
-a backtest of 2022-26 our chance was closer in every season where the two differed by over 10 points.
+The past counts are context, not a check on our chance: they use only rank, results and ranked wins.
+In a backtest of 2022-26, simpler counts (no ranked wins) were further off than our chance in every
+season when the two differed by over 10 points.
 """
 
 from dataclasses import dataclass, field
@@ -14,6 +15,7 @@ import pandas as pd
 
 from . import pollproj
 
+SMALL = 20           # call fewer past cases than this a small sample
 MIN_CASES = 15       # widen the ranks compared until there are this many past cases
 FEWEST = 10          # say nothing about the past with fewer
 RIVALS = 5
@@ -21,9 +23,14 @@ RIVALS = 5
 
 # --- AP poll ------------------------------------------------------------------------
 
+def _beat_ranked(poll: pd.DataFrame, g: pd.DataFrame) -> pd.Series:
+    """By team_id: did it win a game against a team ranked in this poll."""
+    return (g["opponent_id"].isin(poll.index[poll["rank"] > 0]) & (g["margin"] > 0)).groupby(g["team_id"]).any()
+
+
 def past_weeks(con: duckdb.DuckDBPyConnection, season: int) -> pd.DataFrame:
-    """Ranked teams of earlier seasons, one row per poll: week, rank, wins and losses before the
-    next poll, and the next rank (99 = unranked). The preseason poll is left out: it is not based on games."""
+    """Ranked teams of earlier seasons, one row per poll: week, rank, wins, losses and whether it
+    beat a ranked team before the next poll, and the next rank (99 = unranked). The preseason poll is left out: it is not based on games."""
     out = []
     for s, in con.execute("SELECT DISTINCT season FROM polls WHERE season < ? ORDER BY 1", [season]).fetchall():
         for (ta, wa, da), (tb, wb, db_) in pollproj.poll_pairs(con, s)[1:]:
@@ -36,14 +43,14 @@ def past_weeks(con: duckdb.DuckDBPyConnection, season: int) -> pd.DataFrame:
                 "week": f"{s}-{ta}-{wa}", "rank": a["rank"].astype(int),
                 "wins": (g["margin"] > 0).groupby(g["team_id"]).sum().reindex(a.index).fillna(0),
                 "losses": (g["margin"] < 0).groupby(g["team_id"]).sum().reindex(a.index).fillna(0),
-                "next": r.where(r > 0, 99).fillna(99)}))
+                "strong": _beat_ranked(a, g).reindex(a.index, fill_value=False), "next": r.where(r > 0, 99).fillna(99)}))
     return pd.concat(out, ignore_index=True) if out else pd.DataFrame()
 
 
 @dataclass
 class Week:
     """The current poll and what its teams have done since."""
-    table: pd.DataFrame                                  # by team_id: rank, points, wins, losses
+    table: pd.DataFrame                                  # by team_id: rank, points, wins, losses, strong
     games: dict[int, list[str]]                          # "beat X by 32", oldest first
     left: dict[int, list[str]]                           # opponents still to play before the next poll
     names: dict[int, str]
@@ -71,6 +78,7 @@ def this_week(con: duckdb.DuckDBPyConnection, season: int, target: date, now: da
         left.setdefault(int(x.team_id), []).append(name(x.opponent_id))
     t["wins"] = (g["margin"] > 0).groupby(g["team_id"]).sum().reindex(t.index).fillna(0)
     t["losses"] = (g["margin"] < 0).groupby(g["team_id"]).sum().reindex(t.index).fillna(0)
+    t["strong"] = _beat_ranked(t, g).reindex(t.index, fill_value=False)
     return Week(t, games, left, names, past_weeks(con, season))
 
 
@@ -87,11 +95,19 @@ def _same_result(d: pd.DataFrame, wins: float, losses: float) -> tuple[pd.Series
     return n & (d["wins"] > 0), f"that lost {words} and won at least once"
 
 
-def _passed(past: pd.DataFrame, upper: int, lower: int) -> tuple[int, int]:
-    """How often No. `lower` moved ahead of No. `upper` when neither lost: times, chances."""
+def _passed(past: pd.DataFrame, upper: int, lower: int, strong_u: bool, strong_l: bool) -> tuple[int, int, int, int]:
+    """How often a team moved ahead of one the same number of places above it when neither lost and
+    each had, or had not, beaten a ranked team as here. Starts at these ranks and widens until there
+    are MIN_CASES. Returns times, chances, and the range of the upper team's rank."""
     d = past[past["losses"] == 0]
-    j = d[d["rank"] == upper].merge(d[d["rank"] == lower], on="week", suffixes=("_u", "_l"))
-    return int((j["next_l"] < j["next_u"]).sum()), len(j)
+    j = d[d["strong"] == strong_u].merge(d[d["strong"] == strong_l], on="week", suffixes=("_u", "_l"))
+    j = j[j["rank_l"] - j["rank_u"] == lower - upper]
+    for w in range(4):
+        lo, hi = max(upper - w, 1), upper + w
+        x = j[j["rank_u"].between(lo, hi)]
+        if len(x) >= MIN_CASES:
+            break
+    return int((x["next_l"] < x["next_u"]).sum()), len(x), lo, hi
 
 
 def _record(past: pd.DataFrame, rank: int, lo: int, hi: int, wins: float, losses: float, hit) -> tuple[int, int, str]:
@@ -123,8 +139,15 @@ def _history(w: Week, team: int, kind: str, n: int) -> str | None:
         elif kind == "rank" and r == n - 1 and at(n) is not None and quiet(at(n)):
             pair = (r, n)                              # it reaches No. n when No. n passes it
     if pair:
-        hits, cases = _passed(past, pair[0], pair[1])
-        said = f"when No. {pair[0]} and No. {pair[1]} both avoided a loss, No. {pair[1]} moved ahead {hits} of {cases} times."
+        up, low = (team if k == r else at(k) for k in pair)
+        su, sl = bool(t.loc[up, "strong"]), bool(t.loc[low, "strong"])
+        hits, cases, lo, hi = _passed(past, *pair, su, sl)
+        gap = pair[1] - pair[0]
+        who = (f"No. {pair[0]} and No. {pair[1]}" if lo == hi else
+               f"teams {gap} {'place' if gap == 1 else 'places'} apart, the higher at No. {lo}–{hi},")
+        beat = {(False, False): "neither beat a ranked team", (True, True): "both beat a ranked team",
+                (True, False): "only the higher team beat a ranked team", (False, True): "only the lower team beat a ranked team"}[su, sl]
+        said = f"when {who} both avoided a loss and {beat}, the lower team moved ahead {hits} of {cases} times"
     else:
         goal = f"in the top {n}" if kind == "top" else f"at No. {n}"
         inside = r <= n if kind == "top" else r == n
@@ -133,8 +156,8 @@ def _history(w: Week, team: int, kind: str, n: int) -> str | None:
         lo, hi = (1, n) if inside and kind == "top" else (n + 1, 25) if kind == "top" else (r, r)
         hits, cases, who = _record(past, r, lo, hi, me["wins"], me["losses"],
                                    (lambda x: x <= n) if kind == "top" else (lambda x: x == n))
-        said = f"{who} {'stayed' if inside else 'ended'} {goal} {hits} of {cases} times."
-    return "In past seasons, " + said if cases >= FEWEST else None
+        said = f"{who} {'stayed' if inside else 'ended'} {goal} {hits} of {cases} times"
+    return f"In past seasons, {said}{', a small sample' if cases < SMALL else ''}." if cases >= FEWEST else None
 
 
 def _needs(name: str, r: int, n: int, side: str) -> str:

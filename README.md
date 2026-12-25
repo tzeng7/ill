@@ -364,11 +364,11 @@ uv run ncaab futures --backtest       # score the model on past seasons (no pric
 
 - AP poll: the poll projection above, as it is.
 - Conferences: the remaining conference games and the bracket are simulated 20,000 times. Strength is the same 50/50 blend of stats and line ratings as game projections, plus random drift before March (1.5 points at 74 days). Seeding ties are broken at random. Tournament prices stop once the tournament starts.
-- Range: the chance from each rating alone, including CollegeBasketballData's own rating (1 API call a day). Our two ratings can miss the same way; the third is a check, and never changes our chance.
+- Range: the chance from each rating alone, including CollegeBasketballData's own rating (1 API call a day). Our two ratings can miss the same way; the third is a check, and never changes our chance. For the AP poll, the range holds 90% of our chances when the model is refit 40 times on past polls redrawn at random, with the keep-order share at 0.5, 0.6 or 0.7. It shows how much a chance depends on the polls we learned from, not news or voters acting in a new way. On held-out men's seasons 2022–26, sides we gave 65–80% won 73% (average range 65–81%), 80–90% won 90% (79–91%), and 90–97% won 95% (91–97%).
 
-**Value.** Our chance minus the asking price minus Kalshi's taker fee (0.07 × price × (1 − price)), per $1 contract. The site lists it when it is 3¢ or more, still above zero in every version of the model, and the bid-ask gap is 20¢ or less.
+**Value.** Our chance minus the asking price minus Kalshi's taker fee (0.07 × price × (1 − price)), per $1 contract. The site lists it when it is 3¢ or more, still above zero across the whole range, and the bid-ask gap is 20¢ or less.
 
-**Why.** Each listed value has a short reason, written from the data at every site build (`futures_why.py`). A poll reason gives the week's results and how often past teams in the same spot did what the contract needs. A conference reason gives the rating gap, the games left against the best rivals, and the least favorable rating. The past counts are context only: in the 87 polls of 2022-26, when they differed from our held-out chance by more than 10 points (796 cases), our chance was closer in every season. The reasons do not change our chance, and do not cover injuries or news.
+**Why.** Each listed value has a short reason, written from the data at every site build (`futures_why.py`). A poll reason gives the week's results and how often past teams in the same spot did what the contract needs. A conference reason gives the rating gap, the games left against the best rivals, and the least favorable rating. The past counts are context only. Tested without the ranked-win part, on the 87 polls of 2022-26: when they differed from our held-out chance by more than 10 points (796 cases), our chance was closer in every season. The reasons do not change our chance, and do not cover injuries or news.
 
 **Evals.** Each price is stored with our chance at that moment and not changed later. When a contract pays out it is scored two ways: average squared miss (Brier score) against Kalshi's midpoint, and a paper bet of one contract the first time its value qualified. Standard errors treat one poll, or one conference race, as a single event. Live prices and the replay are reported separately. The replay is rebuilt when the model changes (`REPLAY_VERSION` in `futures.py`); live rows never are.
 
@@ -377,7 +377,7 @@ uv run ncaab futures --backtest       # score the model on past seasons (no pric
 | Regular season | 1.28 | 0.94 | 0.47 | 0.14 | 2.63 |
 | Tournament | 1.73 | 1.68 | 1.59 | 1.55 | 2.63 |
 
-**Replay, as of 2026-12-25** (four AP polls from November and December 2026 and the five March 2026 tournaments; most earlier poll contracts had no usable price): on 109 contracts our miss was 0.039 and Kalshi's 0.051, a gap within the noise of nine events. 16 paper bets were expected to make $2.32 and made $1.13. The poll model was changed after looking at this season's prices, so this is not an independent test. **The model has not been shown to beat Kalshi's prices**; the live record will tell.
+**Replay, as of 2026-12-25** (four AP polls from November and December 2026 and the five March 2026 tournaments; most earlier poll contracts had no usable price): on 109 contracts our miss was 0.039 and Kalshi's 0.051, a gap within the noise of nine events. 14 paper bets were expected to make $2.22 and made $1.53. The poll model was changed after looking at this season's prices, so this is not an independent test. **The model has not been shown to beat Kalshi's prices**; the live record will tell.
 
 ## Report card and weekly tuning
 

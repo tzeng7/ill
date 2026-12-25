@@ -111,6 +111,14 @@ def test_poll_chances_split_exact_ranks():
     assert p["top", 5, 12] == 1.0
 
 
+def test_poll_range_covers_the_refits_and_our_chance():
+    sim = lambda p: pd.DataFrame({c: [p] for c in fu.POLL_COLS.values()}, index=[11])
+    d = fu.price_polls(sim(0.9), [sim(p) for p in np.linspace(0.5, 0.7, 41)]).set_index(["kind", "n"])
+    assert d.loc[("top", 5), "model_lo"] == pytest.approx(0.51) and d.loc[("top", 5), "model_hi"] == 0.9
+    d = fu.price_polls(sim(0.4)).set_index(["kind", "n"])
+    assert d.loc[("top", 5), "model_lo"] == d.loc[("top", 5), "model_hi"] == 0.4
+
+
 def test_value_picks_the_better_side_after_the_fee():
     v = fu.value(0.60, 0.48, 0.50)
     assert v["side"] == "Yes" and v["edge"] == pytest.approx(0.60 - 0.50 - 0.07 * 0.25)
