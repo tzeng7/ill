@@ -28,7 +28,7 @@ a:hover { text-decoration: underline; }
 .league a.on { color: var(--ink); border-color: var(--border); font-weight: 600; }
 .league a:hover { text-decoration: none; color: var(--ink); }
 nav { display: flex; gap: 4px; }
-nav a { color: var(--ink-2); padding: 6px 10px; border-radius: 6px; }
+nav a { color: var(--ink-2); padding: 6px 8px; border-radius: 6px; }
 nav a.on { color: var(--ink); background: var(--page); font-weight: 600; }
 nav a:hover { text-decoration: none; color: var(--ink); }
 .updated { margin-left: auto; color: var(--ink-2); font-size: 13px; }
@@ -132,8 +132,11 @@ table.bracket td { color: var(--ink-2); }
   table.ratings :is(th, td):is(:nth-child(3), :nth-child(8), :nth-child(9), :nth-child(10)),
   table.rotation :is(th, td):is(:nth-child(2), :nth-child(4), :nth-child(8)),
   table.avail :is(th, td):is(:nth-child(6), :nth-child(7), :nth-child(8)),
+  table.futures:not(.all) :is(th, td):is(:nth-child(3), :nth-child(4)), table.futures.all :is(th, td):is(:nth-child(4), :nth-child(5)),
   table.bracket :is(th, td):is(:nth-child(3), :nth-child(4)) { display: none; }
 }
+/* Phones: long team and market names wrap, so the value stays on screen. */
+@media (max-width: 600px) { table.futures td.l, table.futures th { white-space: normal; } table.futures :is(th, td) { padding: 6px 5px; } table.futures.all { font-size: 13px; } table.futures.all td:nth-child(6) { white-space: normal; } }
 /* Phones: the nav gets its own full-width row and scrolls sideways if it still doesn't fit. */
 @media (max-width: 600px) {
   .top { flex-wrap: wrap; row-gap: 4px; }

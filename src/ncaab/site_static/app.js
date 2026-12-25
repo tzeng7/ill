@@ -80,6 +80,7 @@ function setupLeague() {
   document.title = w ? "NCAAW ratings" : "NCAAB ratings";
   if (w) {
     document.querySelector('nav a[data-route="availability"]').remove();   // needs player box scores
+    document.querySelector('nav a[data-route="futures"]').remove();        // men's markets only
     document.querySelector("footer p").replaceChildren("Game data: ESPN, via ",
       h("a", { href: "https://github.com/sportsdataverse/wehoop" }, "sportsdataverse"),
       " (CC BY 4.0). Win probabilities are model estimates.");
@@ -115,6 +116,7 @@ async function route() {
   if (page === "matchup") { const [, , x, y, v] = location.hash.split("/"); return renderMatchup(+x || null, +y || null, v || null); }
   if (page === "bracket") return renderBracket();
   if (page === "polls") return renderPolls();
+  if (page === "futures") return renderFutures();
   if (page === "model") return renderModel();
   if (page === "games") return renderGames();
   if (page === "availability") return renderAvailability();
@@ -798,6 +800,79 @@ async function renderModel() {
       MODEL.history.slice(-14).some((x) => x.stats_only)
         ? h("p", { class: "muted small" }, "* Scored the stats model alone. Later rows score the projection shown on the site.") : "") : "",
   );
+}
+
+// ---------- Kalshi futures ----------
+let FUTURES;
+const cents = (x) => x == null ? "–" : `${Math.round(x * 100)}¢`;
+const chance = (p) => p > 0 && p < 0.01 ? "<1%" : p < 1 && p > 0.99 ? ">99%" : pct(p);
+const money = (x) => (x < 0 ? "−" : "") + "$" + Math.abs(x).toFixed(2);
+
+function futuresRecord(E) {
+  const names = [["live", "Live"], ["replay", "Replay"]].filter(([k]) => E[k]);
+  if (!names.length) return h("p", null, "No contract has been scored yet.");
+  const se = (a) => a.gap_se == null || Math.abs(a.gap) < 2 * a.gap_se ? "No clear difference" : a.gap < 0 ? "Ours" : "Kalshi";
+  const rows = names.flatMap(([k, name]) => [["All", { accuracy: E[k].all, bets: E[k].bets }], ...Object.entries(E[k].by_kind)]
+    .map(([kind, x]) => { const a = x.accuracy, b = x.bets; return h("tr", null,
+      h("td", { class: "l" }, `${name}: ${kind === "All" ? "all" : kind}`),
+      h("td", null, a ? a.contracts : 0), h("td", null, a ? a.brier.toFixed(3) : "–"),
+      h("td", null, a ? a.market_brier.toFixed(3) : "–"), h("td", { class: "l" }, a ? se(a) : "–"),
+      h("td", null, b ? `${b.settled} (${b.open} open)` : 0),
+      h("td", null, b && b.settled ? money(b.expected_profit) : "–"),
+      h("td", null, b && b.settled ? money(b.profit) : "–")); }));
+  return h("div", { class: "scroll" }, h("table", { class: "futures-record" }, h("thead", null, h("tr", null,
+    ["", "Contracts", "Our miss", "Kalshi's miss", "Closer", "Paper bets", "Expected profit", "Actual profit"]
+      .map((c, i) => h("th", { class: i === 0 || i === 4 ? "l" : "", scope: "col" }, c)))), h("tbody", null, rows)));
+}
+
+function futuresVerdict(E) {
+  const b = ["live", "replay"].map((k) => E[k] && E[k].bets).filter((x) => x && x.settled);
+  if (!b.length) return "No paper bet has settled yet, so treat every value below as unproven.";
+  const sum = (k) => b.reduce((t, x) => t + x[k], 0), n = sum("settled"), got = sum("profit"), want = sum("expected_profit");
+  const sd = Math.sqrt(b.reduce((t, x) => t + (x.profit_se || 0) ** 2, 0));
+  return `So far ${n} paper bets were expected to make ${money(want)} and made ${money(got)}. ` +
+    (n >= 100 && got > 2 * sd ? "That is more than luck usually explains." : "That does not show the model can beat Kalshi's prices, so treat every value below as unproven.");
+}
+
+function futuresTable(rows, withMarket) {
+  const head = ["Team", ...(withMarket ? ["Market"] : []), "Our chance", "Range", "Yes bid / ask", "Better side", "Value"];
+  return h("div", { class: "scroll" }, h("table", { class: "futures" + (withMarket ? " all" : "") },
+    h("thead", null, h("tr", null, head.map((c, i) => h("th", { class: i === 0 || (withMarket && i === 1) ? "l" : "", scope: "col" }, c)))),
+    h("tbody", null, rows.map(({ t, m }) => h("tr", null, h("td", { class: "l" }, teamLink(t.id, t.team)),
+      withMarket ? h("td", { class: "l" }, m.label) : "", h("td", null, h("b", null, chance(t.p))),
+      h("td", { class: "muted" }, chance(t.lo) === chance(t.hi) ? chance(t.lo) : `${chance(t.lo)}–${chance(t.hi)}`),
+      h("td", null, `${cents(t.bid)} / ${cents(t.ask)}`),
+      h("td", null, t.edge > 0 ? `${t.side} at ${cents(t.price)}` : "–"),
+      h("td", { class: t.value ? "up" : "muted" }, t.edge == null ? "–" : t.value ? h("b", null, signed(t.edge * 100, 1) + "¢") : signed(t.edge * 100, 1) + "¢"))))));
+}
+
+async function renderFutures() {
+  if (FUTURES === undefined) FUTURES = await fetchOptional("futures.json");
+  if (!FUTURES) {
+    app.replaceChildren(h("h1", null, "Kalshi futures"), h("p", { class: "muted" }, "No prices stored yet. They appear after the next update."));
+    return;
+  }
+  const F = FUTURES, M = F.markets, best = M.flatMap((m) => m.teams.filter((t) => t.value).map((t) => ({ t, m })))
+    .sort((a, b) => b.t.edge - a.t.edge);
+  const box = h("div");
+  const show = (key) => { const m = M.find((x) => x.key === key); box.replaceChildren(futuresTable(m.teams.map((t) => ({ t, m })), false)); };
+  const pick = h("select", { "aria-label": "Market", onchange: (e) => show(e.target.value) },
+    M.map((m) => h("option", { value: m.key }, m.label + (m.date ? `, ${new Date(m.date + "T12:00Z").toLocaleDateString([], { month: "short", day: "numeric" })} poll` : ""))));
+  const when = F.quoted_at && new Date(F.quoted_at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  app.replaceChildren(h("h1", null, "Kalshi futures"),
+    h("p", { class: "sub" }, "Our chance next to Kalshi's price. " + (when ? `Prices from ${when}; check the current price before relying on a value.` : "No open prices stored.")),
+    h("section", null, h("h2", null, "How it has done"), h("p", { class: "sub" }, futuresVerdict(F.evals)), futuresRecord(F.evals),
+      h("details", null, h("summary", null, "How this is scored"), h("p", { class: "muted small" },
+        "Live rows use prices and chances saved before the result. Replay rows use past Kalshi prices, with our model rebuilt from data before each price. " +
+        "A miss is the average squared gap between the chance and the result (Brier score; lower is better). " +
+        `A paper bet buys one $1 contract the first time its value reaches ${cents(F.min_edge)}, at the asking price plus the fee.`))),
+    M.length ? h("section", null, h("h2", null, "Largest values"),
+      h("p", { class: "sub" }, `Expected profit per $1 contract after Kalshi's fee, if our chance is right. Listed when it is at least ${cents(F.min_edge)} and stays above zero in every version of our model. Doubt the largest ones most: check for news our model does not see, such as an injury.`),
+      best.length ? futuresTable(best.slice(0, 15), true) : h("p", null, "No contract qualifies at these prices.")) : "",
+    M.length ? h("section", null, h("h2", null, "All markets"), h("div", { class: "filters" }, pick), box,
+      h("p", { class: "muted small" }, "Range: the lowest and highest chance when team strength comes from our stats ratings, betting-line ratings, both, or CollegeBasketballData's ratings. " +
+        "For polls, before and after correcting for past overconfidence. A dash means neither side has value.")) : "");
+  if (M.length) show(M[0].key);
 }
 
 // ---------- team ----------

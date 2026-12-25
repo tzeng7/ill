@@ -244,6 +244,7 @@ def simulate(m: Model, cands: pd.DataFrame, g: pd.DataFrame, sd: float, n: int =
     out = cands[["team", "ap_rank", "our_rank", "share"]].copy()
     out["p_top25"], out["p_top10"] = (ranks <= 25).mean(axis=0), (ranks <= 10).mean(axis=0)
     out["p_top5"], out["p_1"] = (ranks <= 5).mean(axis=0), (ranks == 1).mean(axis=0)
+    out["p_top2"], out["p_top3"] = (ranks <= 2).mean(axis=0), (ranks <= 3).mean(axis=0)
     out["exp_share"] = tot / n
     out["rank_lo"] = np.percentile(ranks, 10, axis=0)          # 80% interval
     out["rank_med"] = np.median(ranks, axis=0)
@@ -350,16 +351,22 @@ def upcoming_games(con: duckdb.DuckDBPyConnection, season: int, start: datetime,
 
 
 def project(con: duckdb.DuckDBPyConnection, season: int, sd: float, now: datetime | None = None,
-            train_seasons: list[int] | None = None, n: int = N_SIMS) -> dict | None:
+            train_seasons: list[int] | None = None, n: int = N_SIMS,
+            released_before: datetime | None = None) -> dict | None:
     """Projection of the next AP poll from the latest stored poll and the schedule.
 
     Already-played games since the latest poll count with their real results;
     games still to come before the next poll are simulated. Returns None without
     a poll this season.
+
+    released_before: for replaying a past week, use the last poll dated before this.
+    ESPN dates a poll 08:00 UTC, hours before its real release, so `now` alone would
+    let a Monday-morning replay see the poll it is meant to project.
     """
     now = now or datetime.utcnow()
     w = con.execute("""SELECT season_type, week, poll_date FROM polls WHERE season = ? AND season_type IN (1, 2)
-                       ORDER BY poll_date DESC LIMIT 1""", [season]).fetchall()
+                         AND poll_date < ? ORDER BY poll_date DESC LIMIT 1""",
+                    [season, released_before or datetime.max]).fetchall()
     if not w:
         return None
     ta, wa, da = w[0]

@@ -65,6 +65,10 @@ def site_checks(root: Path, prefix: str = "") -> list[tuple[str, str, int]]:
     # AP poll projection and model report: full tables when their data was built, else the empty-state page.
     checks.append(("#/polls", "main table.polls tbody tr", 25) if (root / "polls.json").exists() else ("#/polls", "main h1", 1))
     checks.append(("#/model", "main .stat-tiles .tile", 3) if (root / "model.json").exists() else ("#/model", "main h1", 1))
+    if not women:                                 # Kalshi prices cover the men's markets only
+        fu = root / "futures.json"
+        priced = fu.exists() and json.loads(fu.read_text())["markets"]
+        checks.append(("#/futures", "main table.futures tbody tr", 5) if priced else ("#/futures", "main h1", 1))
     return [(prefix + route, sel, n) for route, sel, n in checks]
 
 

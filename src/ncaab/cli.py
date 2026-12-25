@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -728,6 +728,50 @@ def cmd_polls(args) -> None:
         con.close()
 
 
+def cmd_futures(args) -> None:
+    """Kalshi futures: fetch prices, price them with our model, store both, and score past ones."""
+    from ncaab import futures, matchup
+    con, league, st = _league_db(args)
+    season, now = args.season, datetime.now(timezone.utc).replace(tzinfo=None)
+    try:
+        if args.backtest:
+            past = [s for s, in con.execute("SELECT DISTINCT season FROM polls WHERE season < ? ORDER BY 1",
+                                            [season]).fetchall()]
+            print(f"Conference races, seasons {past}, five dates each: log loss of the champion's chance (lower is "
+                  "better) next to guessing evenly")
+            print(futures.summarize_confs(futures.backtest_confs(con, past)).round(3).to_string())
+            print("\nAP poll chances, each season held out, before and after the correction:")
+            print(futures.fit_calibration(futures.poll_backtest(con, past, st.margin_sd)).round(3).to_string())
+            return
+        if args.replay:
+            for s in (season - 1, season):
+                try:
+                    n = futures.replay(con, s, st.margin_sd, now, log=print)
+                    print(f"season {s}: {n} past contracts priced")
+                except Exception as e:                       # current prices matter more; later runs retry
+                    print(f"warning: replay of {s} stopped ({type(e).__name__}: {e})", file=sys.stderr)
+        if not args.no_fetch:
+            # The outside rating behind the range, at most once a day (1 call). Optional.
+            try:
+                if not con.execute("SELECT count(*) FROM api_ratings WHERE season = ? AND fetched_at > ?",
+                                   [season, now - timedelta(hours=20)]).fetchone()[0]:
+                    _check_budget(con, 1, args.force)
+                    ingest.ingest_api_ratings(_source(), con, season)
+            except (SystemExit, Exception) as e:
+                print(f"warning: outside ratings not updated ({e}); the range leaves them out", file=sys.stderr)
+            r = futures.update(con, season, st.margin_sd, matchup.latest_as_of(con, season), now)
+            print(f"{r['stored']} open contracts priced, {r['settled']} settled since last time")
+            for e in r["errors"]:
+                print(f"warning: {e}", file=sys.stderr)
+            if r["unmatched"]:
+                print(f"warning: no team match for {r['unmatched']}", file=sys.stderr)
+        print(futures.text(futures.page(con, season), args.top))
+        if not args.no_fetch and r["errors"] and not r["stored"]:
+            raise SystemExit("no futures priced")
+    finally:
+        con.close()
+
+
 def cmd_report(args) -> None:
     from ncaab import report
     con, league, st = _league_db(args)
@@ -892,6 +936,16 @@ def main(argv: list[str] | None = None) -> None:
     pl.add_argument("--sims", type=int, default=4000)
     pl.add_argument("--top", type=int, default=35)
     pl.set_defaults(fn=cmd_polls)
+
+    fu = sub.add_parser("futures", help="Kalshi futures: our chance, the price, the value, and how past ones did")
+    fu.add_argument("--season", type=int, default=current_season())
+    fu.add_argument("--no-fetch", action="store_true", help="show the stored prices only")
+    fu.add_argument("--replay", action="store_true",
+                    help="also price contracts that already paid out, at their old prices (once per contract)")
+    fu.add_argument("--backtest", action="store_true", help="score the model on past seasons instead (no prices)")
+    fu.add_argument("--top", type=int, default=15)
+    fu.add_argument("--force", action="store_true", help="ignore the monthly API call limit")
+    fu.set_defaults(fn=cmd_futures)
 
     rp = sub.add_parser("report", help="model report card: data checks, accuracy so far, NET and AP comparison")
     rp.add_argument("--season", type=int, default=current_season())

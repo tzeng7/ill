@@ -23,6 +23,7 @@ A public dashboard on GitHub Pages, rebuilt twice a day and on every push to `ma
 | Availability | Your injury notes, then rotation players who missed recent games or lost minutes |
 | Bracket | After Selection Sunday: each team's chance to reach each round. Before it: last season's bracket as the model saw it the day before, next to what happened |
 | AP poll | Next week's AP Top 25, projected: each team's likely rank, 80% range, and chance to be top 25, top 10, and No. 1, plus how earlier projections did |
+| Futures | Kalshi's AP poll and conference futures: our chance, the price, the value after fees, and how past values turned out (men only) |
 | Model | The report card: accuracy of the shown projections so far this season, next to the closing line, win-probability calibration, agreement with NET and the AP poll, data checks, and the trend |
 | Team (click any team) | Rating by week, opponent-adjusted percentiles, shot profile and pace, players to watch, regression watch, rotation with status, upcoming games, recent results |
 
@@ -326,6 +327,35 @@ The model beats persistence on top-25 chances in all 10 league-seasons. It does 
 
 Each projection the site shows is stored (`poll_projections`) and scored on the Model page when its poll comes out.
 
+## Kalshi futures
+
+`ncaab futures` prices Kalshi's college basketball futures with our model and keeps score. Prices come from Kalshi's public market data: no key, and nothing here can place an order.
+
+```bash
+uv run ncaab futures                  # fetch prices, price them, store both, show the values
+uv run ncaab futures --replay         # also price contracts that already paid out, at their old prices
+uv run ncaab futures --backtest       # score the model on past seasons (no prices)
+```
+
+**What is priced (men).** The next AP poll (top 5, 10, 25 and exact rank 1, 2, 3), and the regular-season and tournament champions of the ACC, Big Ten, Big 12, SEC and Big East. National title, seed and win-total markets are not priced.
+
+**Our chance.**
+
+- AP poll: the poll projection above. Chances for No. 1 and the top 2, 3 and 5 get a correction fitted on 2021–22 to 2025–26. Before it, a team just outside the top 5 got in 28% of the time and was given 41%; after it, 33% (held-out seasons). It did not help top 10 or top 25, which are left alone.
+- Conferences: the remaining conference games and the bracket are simulated 20,000 times. Strength is the same 50/50 blend of stats and line ratings as game projections, plus random drift before March (1.5 points at 74 days). Seeding ties are broken at random. Tournament prices stop once the tournament starts.
+- Range: the chance from each rating alone, including CollegeBasketballData's own rating (1 API call a day). Our two ratings can miss the same way; the third is a check, and never changes our chance.
+
+**Value.** Our chance minus the asking price minus Kalshi's taker fee (0.07 × price × (1 − price)), per $1 contract. The site lists it when it is 3¢ or more, still above zero in every version of the model, and the bid-ask gap is 20¢ or less.
+
+**Evals.** Each price is stored with our chance at that moment and not changed later. When a contract pays out it is scored two ways: average squared miss (Brier score) against Kalshi's midpoint, and a paper bet of one contract the first time its value qualified. Standard errors treat one poll, or one conference race, as a single event. Live prices and the replay are reported separately.
+
+| Backtest: log loss of the champion's chance, 25 conference seasons | December | January | February | March | Guessing evenly |
+|---|---|---|---|---|---|
+| Regular season | 1.28 | 0.94 | 0.47 | 0.14 | 2.63 |
+| Tournament | 1.73 | 1.68 | 1.59 | 1.55 | 2.63 |
+
+**Replay, as of 2026-12-25** (four AP polls from November and December 2026 and the five March 2026 tournaments; most earlier poll contracts had no usable price): on 111 contracts our miss was 0.049 and Kalshi's 0.050, no clear difference. 23 paper bets were expected to make $3.59 and made −$0.07. **The model has not been shown to beat Kalshi's prices.**
+
 ## Report card and weekly tuning
 
 **Every update** (`ncaab report`, in the daily job) checks the data and the model, stores the result (`model_reports`), and shows it on the Model page:
@@ -417,6 +447,8 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 | `src/ncaab/settings.json`, `settings.py` | Tunable rating settings per league (ridge, recency, prior, win-probability spread) |
 | `src/ncaab/polls.py` | AP polls from ESPN, every week of a season |
 | `src/ncaab/pollproj.py` | AP poll projection: voter model, simulation, backtest |
+| `src/ncaab/kalshi.py` | Kalshi futures prices, price history and results |
+| `src/ncaab/futures.py` | Futures: conference simulation, chances, value, backtest, replay, evals |
 | `src/ncaab/report.py` | Report card: data checks, accuracy so far, NET and AP comparison |
 | `src/ncaab/tune.py` | Weekly settings search with the acceptance bars |
 | `src/ncaab/lineratings.py` | Ratings fitted to closing spreads and totals; the 50/50 projection blends |
@@ -438,7 +470,7 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 | `src/ncaab/ingest.py` | Date-window fetching, upserts, call logging |
 | `src/ncaab/client.py` | Wrapper over the `cbbd` client with retries |
 | `src/ncaab/db.py` | DuckDB connection and schema setup |
-| `src/ncaab/cli.py` | `init`, `backfill`, `update`, `status`, `ratings`, `compare`, `matchup`, `profile`, `schedule`, `players`, `availability`, `absence`, `daily`, `site`, `backtest`, `bracket`, `lines`, `market`, `polls`, `report`, `tune` |
+| `src/ncaab/cli.py` | `init`, `backfill`, `update`, `status`, `ratings`, `compare`, `matchup`, `profile`, `schedule`, `players`, `availability`, `absence`, `daily`, `site`, `backtest`, `bracket`, `lines`, `market`, `polls`, `futures`, `report`, `tune` |
 | `scripts/smoke_site.py` | Headless-browser check of a built site |
 | `docs/pbp_study.md` | Which play-by-play stats are team traits and which are noise |
 | `injuries.csv` | Manual injury notes shown on the dashboard |

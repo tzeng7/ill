@@ -179,6 +179,7 @@ def ingest_api_ratings(api, con: duckdb.DuckDBPyConnection, season: int) -> int:
         "season": season, "team_id": r["teamId"], "team": r["team"],
         "conference": r.get("conference"), "off_rating": r.get("offensiveRating"),
         "def_rating": r.get("defensiveRating"), "net_rating": r.get("netRating"),
+        "fetched_at": datetime.now(timezone.utc).replace(tzinfo=None),      # a replaced row keeps its old default
     } for r in rows])
     con.register("new_api_ratings", df)
     try:

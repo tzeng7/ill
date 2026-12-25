@@ -2,7 +2,7 @@
 #
 # Runs on every push to main, and twice a day: early morning ET (after late West Coast games are final) and mid-afternoon
 # ET (before the evening tip-offs), at minute 17: GitHub may delay or drop scheduled runs at the
-# top of the hour. Each run costs about 2 API calls, plus about 5 when the
+# top of the hour. Each run costs about 3 API calls, plus about 5 when the
 # stored schedule is over 3 days old. The first run (no cached database) loads last season
 # and this season from scratch: about 45 calls.
 #
@@ -64,6 +64,14 @@ jobs:
         run: |
           uv run ncaab polls --no-fetch
           uv run ncaab report
+
+      # Kalshi futures prices next to our chances (public market data, no key), and how past
+      # ones did. Optional: a failure leaves the page with the last stored prices.
+      - name: Kalshi futures
+        continue-on-error: true
+        env:
+          CBBD_API_KEY: ${{ secrets.CBBD_API_KEY }}     # one outside rating, 1 call a day
+        run: uv run ncaab futures --replay
 
       - name: Save database
         uses: actions/cache/save@v4

@@ -6,6 +6,7 @@ writes:
 
     site/index.html, app.js, style.css    copied from site_static/
     site/data.json                        ratings, upcoming games, availability
+    site/futures.json                     Kalshi prices next to our chances, and the evals
     site/teams/<team_id>.json             one team's profile, history, games, rotation
 
 Everything is computed from the local database: building costs no API calls.
@@ -24,7 +25,7 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
-from . import blowout, espn, ingest, lineratings, notes, odds, pbp, players, profile, ratings, schedule
+from . import blowout, espn, futures, ingest, lineratings, notes, odds, pbp, players, profile, ratings, schedule
 from .matchup import MARGIN_SD, Side, latest_as_of, predict
 
 POWER_CONFS = ["ACC", "Big Ten", "Big 12", "SEC", "Big East"]
@@ -399,6 +400,9 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
     mp = model_page(con, season)
     if mp is not None:
         _write(out / "model.json", mp)
+    fp = futures.page(con, season) if league == "men" else None
+    if fp is not None:
+        _write(out / "futures.json", fp)
 
     hist_by = {k: g.sort_values("as_of") for k, g in hist.groupby("team_id")}
     avg_poss = dict(con.execute("SELECT team_id, avg(poss) FROM d1_team_games WHERE season = ? "
@@ -450,6 +454,7 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
             "bracket": None if bk is None else f"{bk['mode']} {bk['season']}",
             "poll_projection": None if pp is None else f"after week {pp['week']}",
             "model_report": mp is not None,
+            "futures": 0 if fp is None else len(fp["markets"]),
             "notes_unmatched": [f"{n['team']}: {n['player']}" for n in note_rows if not n["found"]],
             "odds": odds_status, "odds_matched": len(odds_by), "odds_unmatched": odds_missed,
             "line_games": 0 if lf is None else lf.n_games,

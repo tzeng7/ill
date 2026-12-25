@@ -307,3 +307,32 @@ CREATE TABLE IF NOT EXISTS poll_projections (
     p_top25 DOUBLE, p_top10 DOUBLE, p_1 DOUBLE,
     rank_med DOUBLE, rank_lo DOUBLE, rank_hi DOUBLE
 );
+
+-- Kalshi futures we price (ncaab.kalshi): one row per contract. Public market data, no key.
+CREATE TABLE IF NOT EXISTS kalshi_markets (
+    ticker       VARCHAR PRIMARY KEY,
+    event_ticker VARCHAR NOT NULL,
+    season       INTEGER NOT NULL,
+    kind         VARCHAR NOT NULL,          -- 'top' (AP top N), 'rank' (AP exactly N), 'reg', 'tourney'
+    n            INTEGER,                   -- N for 'top' and 'rank'
+    conference   VARCHAR,                   -- for 'reg' and 'tourney'
+    target_date  DATE,                      -- the poll's release date, for 'top' and 'rank'
+    team_name    VARCHAR NOT NULL,          -- Kalshi's
+    team_id      INTEGER,                   -- ours; NULL when the name did not match
+    settle_value DOUBLE                     -- what a Yes contract paid, 0-1 (ties split); NULL = open
+);
+
+-- Each contract's price next to our chance at that moment. Rows are never changed later,
+-- so the evals score what the model said before the result was known.
+CREATE TABLE IF NOT EXISTS kalshi_quotes (
+    quoted_at  TIMESTAMP NOT NULL,          -- UTC
+    ticker     VARCHAR NOT NULL,
+    source     VARCHAR NOT NULL,            -- 'live', or 'replay' (past prices, model rebuilt as of then)
+    yes_bid    DOUBLE,
+    yes_ask    DOUBLE,
+    volume     DOUBLE,
+    model_p    DOUBLE NOT NULL,             -- expected payout of a Yes contract
+    model_lo   DOUBLE,                      -- lowest and highest of the model's versions
+    model_hi   DOUBLE,
+    PRIMARY KEY (quoted_at, ticker, source)
+);

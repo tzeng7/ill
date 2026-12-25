@@ -2,7 +2,7 @@
 
 import pytest
 
-from ncaab import polls, report, settings
+from ncaab import kalshi, polls, report, settings
 
 
 @pytest.fixture(autouse=True)
@@ -20,3 +20,4 @@ def no_network(monkeypatch):
         raise RuntimeError("network off in tests")
     monkeypatch.setattr(polls, "_get", off)
     monkeypatch.setattr(report, "fetch_net", off)
+    monkeypatch.setattr(kalshi, "_get", off)
