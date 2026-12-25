@@ -315,6 +315,9 @@ def cmd_daily(args) -> None:
     try:
         start = pbp.catch_up_from(con, season, s_start)
         if start <= end:
+            eve = pbp.opening_night(con, season, s_start)
+            if eve:
+                print(f"play-by-play {eve}: {pbp.refresh(con, season, eve, eve, budget_s=300)[0]} opening-night games from ESPN")
             n, days = pbp.refresh(con, season, start, min(end, today))
             print(f"play-by-play {start} -> {min(end, today)}: {n} games from ESPN ({days} days scanned)")
     except Exception as e:

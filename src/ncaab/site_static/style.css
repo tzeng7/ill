@@ -158,6 +158,14 @@ h3 { font-size: 1rem; margin: 0 0 8px; }
 /* Recaps. The away team is orange (--s2) and the home team blue (--s1) in every chart. */
 .away { --tc: var(--s2); --tw: var(--s2-wash); } .home { --tc: var(--s1); --tw: var(--s1-wash); }
 .key { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--tc); margin-right: 7px; }
+.seg { display: inline-flex; gap: 2px; margin: 0 0 14px; padding: 3px; border: 1px solid var(--border); border-radius: 8px; }
+.seg a { color: var(--ink-2); padding: 5px 14px; border-radius: 6px; }
+.seg a:hover { text-decoration: none; color: var(--ink); }
+.seg a.on { color: var(--ink); background: var(--page); font-weight: 600; }
+.days { display: flex; gap: 6px; }
+.days button { font: inherit; color: var(--ink); background: none; border: 1px solid var(--border); border-radius: 6px; padding: 4px 11px; cursor: pointer; }
+.days button:disabled { opacity: .35; cursor: default; }
+.recap-row .more { color: var(--s1); white-space: nowrap; }
 .recap-row { display: grid; grid-template-columns: 230px 1fr; gap: 4px 20px; padding: 12px 4px; border-bottom: 1px solid var(--grid); color: inherit; }
 .recap-row:last-child { border-bottom: 0; }
 .recap-row:hover { background: var(--page); text-decoration: none; }

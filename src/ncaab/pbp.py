@@ -204,6 +204,14 @@ def refresh(con: duckdb.DuckDBPyConnection, season: int, start: date, end: date,
     return n, days
 
 
+def opening_night(con: duckdb.DuckDBPyConnection, season: int, season_start: date) -> date | None:
+    """The day before the season's first UTC date, when no game is stored for it: evening games
+    in the US are already the next day in UTC, so the opening slate is ESPN's day before ours."""
+    eve = season_start - timedelta(days=1)
+    n = con.execute("SELECT count(*) FROM pbp_games WHERE season = ? AND game_date <= ?", [season, eve]).fetchone()[0]
+    return None if n else eve
+
+
 def catch_up_from(con: duckdb.DuckDBPyConnection, season: int, season_start: date) -> date:
     last = con.execute("SELECT max(game_date) FROM pbp_games WHERE season = ?", [season]).fetchone()[0]
     return max(season_start, last - timedelta(days=2)) if last else season_start

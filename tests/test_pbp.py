@@ -104,3 +104,11 @@ def test_team_style_maps_teams_and_ranks(con):
     assert st[0]["offense"]["secs"]["value"] == 15.0
     assert st[0]["defense"]["rim"]["value"] == pytest.approx(10.0)     # team 0 only faced team 1
     assert pbp.team_style(con, 2027, date(2026, 11, 30)) == {}         # nothing before as_of
+
+
+def test_opening_night_is_the_eastern_day_before_the_first_utc_date(con):
+    first = date(2026, 11, 3)
+    assert pbp.opening_night(con, 2027, first) == date(2026, 11, 2)
+    get = lambda path: {"events": [{"id": "9", "status": {"type": {"completed": True}}}]} if path.startswith("scoreboard") else summary("9", GAME)
+    pbp.refresh(con, 2027, date(2026, 11, 2), date(2026, 11, 2), get=get, workers=1)
+    assert pbp.opening_night(con, 2027, first) is None                                # stored: not scanned again

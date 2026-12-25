@@ -291,6 +291,14 @@ function gameRow(g, opts = {}) {
     proj, h("div", null, wp, p ? h("a", { class: "small", href: `#/matchup/${g.away_id}/${g.home_id}/${g.neutral_site ? "n" : "b"}` }, "Breakdown") : ""));
 }
 
+// Upcoming / Past games switch, on both pages. Past games need recaps, which are men's only.
+function gamesSwitch(past) {
+  if (WOMEN()) return "";
+  return h("div", { class: "seg" },
+    h("a", { href: "#/games", class: past ? "" : "on", "aria-current": past ? null : "page" }, "Upcoming"),
+    h("a", { href: "#/recaps", class: past ? "on" : "", "aria-current": past ? "page" : null }, "Past games"));
+}
+
 function renderGames() {
   const chk = h("label", { class: "chk" }, h("input", { type: "checkbox", checked: state.gamesPower,
     onchange: (e) => { state.gamesPower = e.target.checked; renderGames(); } }), "Power-conference teams only");
@@ -306,7 +314,7 @@ function renderGames() {
   for (const g of games) { if (!byDay.has(g.date_et)) byDay.set(g.date_et, []); byDay.get(g.date_et).push(g); }
   const sections = [...byDay].map(([day, gs]) => h("section", null, h("h2", null, day), gs.map((g) => gameRow(g))));
   app.replaceChildren(
-    h("h1", null, "Upcoming games"),
+    h("h1", null, "Upcoming games"), gamesSwitch(false),
     h("p", { class: "sub" }, `Next 7 days, projected at each game's venue. ${blendNote()} Home court is worth about ${DATA.hca_points} points.` +
       (linesTime() ? ` Pinnacle lines as of ${linesTime()}; Pinnacle posts most college lines on game day.` : "")),
     h("div", { class: "filters" }, search, chk),
@@ -579,6 +587,10 @@ async function renderMatchup(aId, bId, venue) {
             o.total == null ? "" : `Over ${price(o.over_price)} · Under ${price(o.under_price)}`, (q.ptsA + q.ptsB).toFixed(1)),
           r("Win chance", winA == null ? null : favA(winA), o.ml_home == null ? "" : aPrice(o.ml_home, o.ml_away), favA(q.winA)))));
   }
+  const played = A.results.filter((g) => g.opp_id === bId);
+  const meetings = played.length ? h("section", null, h("h2", null, "Already played this season"), played.map((g) => h("p", null,
+    `${longDay(g.date)}: ${g.pts > g.opp_pts ? `${A.team} ${g.pts}, ${B.team} ${g.opp_pts}` : `${B.team} ${g.opp_pts}, ${A.team} ${g.pts}`}. `,
+    g.recap ? h("a", { href: `#/recap/${g.recap}` }, "Read recap") : ""))) : "";
   const missingBlock = (T, list) => list.length ? h("p", null, h("b", null, T.team + ": "),
     list.map((x) => `${x.name} (${x.note_status ? x.note_status + (x.note ? ", " + x.note : "") : STATUS[x.status]?.label.toLowerCase() || x.status}, ${pct(x.minute_share)} of minutes)`).join("; ")) : "";
 
@@ -591,7 +603,7 @@ async function renderMatchup(aId, bId, venue) {
       h("div", { class: "wp wide", role: "img", "aria-label": `${L.fav} win probability ${pct(L.prob)}` },
         h("span", { style: `width:${(L.prob * 100).toFixed(1)}%` })),
       adj ? h("p", null, `With players listed as out: `, h("b", null, `${line(adj).text} · ${pct(line(adj).prob)}`)) : ""),
-    linesBlock,
+    linesBlock, meetings,
     !(A.players || []).length && !(B.players || []).length
       ? (luckLine(A) || luckLine(B) ? h("section", null, h("h2", null, "Three-point luck"), luckLine(A), luckLine(B)) : "")
       : h("section", null, h("h2", null, "Players to watch"),
@@ -954,7 +966,8 @@ async function renderTeam(id) {
     return h("tr", null, h("td", { class: "l muted" }, g.date.slice(5)),
       h("td", { class: "l wrap" }, g.site === "A" ? "at " : g.site === "N" ? "vs " : "", g.opp_rank ? rk(g.opp_rank) : "", " ",
         g.opp_rank ? teamLink(g.opp_id, g.opp) : g.opp),
-      h("td", null, h("b", null, won ? "W" : "L"), ` `, g.recap ? h("a", { href: `#/recap/${g.recap}`, title: "Game recap" }, `${g.pts}–${g.opp_pts}`) : `${g.pts}–${g.opp_pts}`));
+      h("td", null, h("b", null, won ? "W" : "L"), ` `, `${g.pts}–${g.opp_pts}`),
+      h("td", null, g.recap ? h("a", { href: `#/recap/${g.recap}` }, "Recap") : ""));
   })));
 
   app.replaceChildren(
@@ -1027,7 +1040,7 @@ async function renderRecaps() {
   const all = await fetchOptional("recaps.json");
   if (!location.hash.startsWith("#/recaps")) return;
   if (!all || !all.length) {
-    app.replaceChildren(h("h1", null, "Game recaps"), h("p", { class: "muted" }, "No recaps yet. They appear the morning after a game."));
+    app.replaceChildren(h("h1", null, "Past games"), gamesSwitch(true), h("p", { class: "muted" }, "No recaps yet. They appear the morning after a game."));
     return;
   }
   const days = [...new Set(all.map((g) => g.date))];
@@ -1035,6 +1048,9 @@ async function renderRecaps() {
   const list = h("div");
   const daySel = h("select", { "aria-label": "Day", onchange: (e) => { state.rday = e.target.value; draw(); } },
     days.map((d) => h("option", { value: d, selected: d === state.rday }, longDay(d))));
+  const step = (by, label, text) => h("button", { type: "button", "aria-label": label, onclick: () => {
+    state.rday = daySel.value = days[days.indexOf(state.rday) + by]; draw(); } }, text);
+  const older = step(1, "Previous day", "←"), newer = step(-1, "Next day", "→");       // days run newest first
   const search = h("input", { type: "search", placeholder: "Find a team", "aria-label": "Find a team", value: state.rq || "",
     oninput: (e) => { state.rq = e.target.value; draw(); } });
   const chk = h("label", { class: "chk" }, h("input", { type: "checkbox", checked: state.recapPower !== false,
@@ -1042,6 +1058,8 @@ async function renderRecaps() {
   function draw() {
     const q = (state.rq || "").trim().toLowerCase();
     daySel.disabled = !!q;                 // a search covers the whole season
+    older.disabled = !!q || state.rday === days.at(-1);
+    newer.disabled = !!q || state.rday === days[0];
     const exact = all.some((g) => g.teams.some((t) => t.name.toLowerCase() === q));     // "illinois" is not Northern Illinois
     const hit = (t) => exact ? t.name.toLowerCase() === q : t.name.toLowerCase().includes(q);
     const found = all.filter((g) => (q ? g.teams.some(hit) : g.date === state.rday) &&
@@ -1051,14 +1069,14 @@ async function renderRecaps() {
     const rows = found.slice(0, RECAP_MAX * (q ? 1 : 10)).map((g) => h("a", { class: "recap-row", href: `#/recap/${g.id}` },
       h("div", { class: "score" }, g.teams.map((t, i) => h("div", { class: t.pts > g.teams[1 - i].pts ? "won" : "" },
         h("span", null, t.rank ? h("span", { class: "rk", style: "margin:0 6px 0 0" }, t.rank) : "", t.name), h("span", null, t.pts)))),
-      h("div", null, q ? h("div", { class: "muted small" }, longDay(g.date)) : "", g.headline)));
+      h("div", null, q ? h("div", { class: "muted small" }, longDay(g.date)) : "", g.headline, " ", h("span", { class: "more" }, "Read recap"))));
     list.replaceChildren(...(rows.length ? rows : [h("p", { class: "muted" }, q ? "No games for that team." : "No games with a power-conference team that day.")]),
       found.length > rows.length ? h("p", { class: "muted" }, `Showing the latest ${rows.length} of ${found.length} games.`) : "");
   }
   draw();
-  app.replaceChildren(h("h1", null, "Game recaps"),
+  app.replaceChildren(h("h1", null, "Past games"), gamesSwitch(true),
     h("p", { class: "sub" }, "Finished games, best-rated teams first. Open one for a written recap, shot charts and takeaways."),
-    h("div", { class: "filters" }, daySel, search, chk), list);
+    h("div", { class: "filters" }, h("div", { class: "days" }, older, daySel, newer), search, chk), list);
 }
 
 // "6:12 2nd half" for seconds since the opening tip (same rule as recap.clock).
@@ -1076,7 +1094,7 @@ async function renderRecap(id) {
   app.replaceChildren(h("p", { class: "muted" }, "Loading…"));
   const g = await fetchOptional(`recaps/${encodeURIComponent(id)}.json`);
   if (location.hash !== `#/recap/${id}`) return;
-  const back = h("p", { class: "muted" }, h("a", { href: "#/recaps" }, "← Recaps"));
+  const back = h("p", { class: "muted" }, h("a", { href: "#/recaps" }, "← Past games"));
   if (!g) { app.replaceChildren(back, h("p", null, "No recap for this game.")); return; }
   const T = g.teams, [A, H] = T;
   const name = (t) => t.id ? teamLink(t.id, t.name) : t.name;

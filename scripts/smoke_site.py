@@ -71,7 +71,8 @@ def site_checks(root: Path, prefix: str = "") -> list[tuple[str, str, int]]:
         checks.append(("#/futures", "main table.futures tbody tr", 5) if priced else ("#/futures", "main h1", 1))
     if (root / "recaps.json").exists():
         rid = json.loads((root / "recaps.json").read_text())[0]["id"]
-        checks += [("#/recaps", "main .recap-row, main .muted", 1), (f"#/recap/{rid}", "main svg .shot", 40),
+        checks += [("#/games", "main .seg a[href='#/recaps']", 1),             # the way in from Games
+                   ("#/recaps", "main .days button", 2), ("#/recaps", "main .recap-row, main .muted", 1), (f"#/recap/{rid}", "main svg .shot", 40),
                    (f"#/recap/{rid}", "main svg path.mline", 1), (f"#/recap/{rid}", "main ul.take li", 4),
                    (f"#/recap/{rid}", "main table.boxscore tbody tr", 10),
                    (f"#/recap/{rid}", "main .story p", 4)]

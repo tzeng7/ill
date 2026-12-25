@@ -19,7 +19,7 @@ A public dashboard on GitHub Pages, rebuilt twice a day and on every push to `ma
 |---|---|
 | Ratings | Every D1 team: AdjEM, AdjO, AdjD, tempo, schedule strength, 7-day rank change, availability flags; an offense-vs-defense chart |
 | Games | The next 7 days, projected at the real venue: score, spread, win probability, who is missing, and Pinnacle's line when posted |
-| Recaps | Every finished game: a written recap, where the margin came from, game flow, a shot chart per team, takeaways for each team, team stats and box scores (men only) |
+| Past games | Every finished game (also linked from Games, team pages and Matchup): a written recap, where the margin came from, game flow, a shot chart per team, takeaways for each team, team stats and box scores (men only) |
 | Matchup | Any two teams: projection at their next meeting's venue (or one you pick), Pinnacle's spread, total and moneyline next to the model's, each team's strengths and weaknesses, the key battles, the style matchup, players to watch on each side, and who is missing. Every game row links here |
 | Availability | Your injury notes, then rotation players who missed recent games or lost minutes |
 | Bracket | After Selection Sunday: each team's chance to reach each round. Before it: last season's bracket as the model saw it the day before, next to what happened |
@@ -392,7 +392,7 @@ The poll model needs no tuning job: it is refit from all stored polls on every u
 
 ## Game recaps
 
-`src/ncaab/recap.py` turns each ESPN game summary into a recap page (`#/recap/<ESPN game id>`). Open one from the Recaps tab or from a score on a team page. The text is computed from the numbers; no language model writes it.
+`src/ncaab/recap.py` turns each ESPN game summary into a recap page (`#/recap/<ESPN game id>`). Open one from the Past games tab, a team page, or the Matchup page of two teams that have played. The text is computed from the numbers; no language model writes it.
 
 **Where the margin came from.** The final margin splits exactly into points from five sources, plus a small remainder:
 
