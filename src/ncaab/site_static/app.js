@@ -118,7 +118,7 @@ async function route() {
   if (page === "recap" && arg) return renderRecap(arg);
   if (page === "bracket") return renderBracket();
   if (page === "polls") return renderPolls();
-  if (page === "futures") return WOMEN() ? renderWomenFutures() : renderFutures();
+  if (page === "futures") return renderFutures();
   if (page === "model") return renderModel();
   if (page === "games") return renderGames();
   if (page === "availability") return renderAvailability();
@@ -819,7 +819,7 @@ async function renderModel() {
 
 // ---------- Kalshi futures ----------
 let FUTURES;
-const cents = (x) => x == null ? "–" : `${Math.round(x * 100)}¢`;
+const cents = (x) => x == null ? "–" : `${+(x * 100).toFixed(1)}¢`;            // title prices move in tenths of a cent
 const chance = (p) => p > 0 && p < 0.01 ? "<1%" : p < 1 && p > 0.99 ? ">99%" : pct(p);
 const money = (x) => (x < 0 ? "−" : "") + "$" + Math.abs(x).toFixed(2);
 
@@ -852,26 +852,54 @@ function futuresVerdict(E) {
 const pollDay = (m) => new Date(m.date + "T12:00Z").toLocaleDateString([], { month: "short", day: "numeric" });
 
 // How long before our prices the contract last traded. Old or none: the price is only an offer.
-function lastTrade(t) {
-  if (!t.traded) return "Never";
+function lastTrade(t, short) {
+  if (!t.traded) return short ? "never" : "Never";
   if (!t.last_at) return "–";
   const at = new Date(t.last_at), hrs = Math.max(0, (new Date(FUTURES.quoted_at) - at) / 36e5);
-  const ago = hrs < 1 ? "under 1h" : hrs < 48 ? `${Math.round(hrs)}h` : `${Math.round(hrs / 24)}d`;
-  return h("span", { title: at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) }, `${cents(t.last_price)}, ${ago} before`);
+  const ago = hrs < 1 ? (short ? "<1h" : "under 1h") : hrs < 48 ? `${Math.round(hrs)}h` : `${Math.round(hrs / 24)}d`;
+  return h("span", { title: at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) }, `${cents(t.last_price)}, ${ago}${short ? "" : " before"}`);
 }
 
-function futuresTable(rows, withMarket) {
-  const head = ["Team", ...(withMarket ? ["Market"] : []), "Our chance", "Range", "Yes bid / ask", "Last Yes trade", "Better side", "Value"];
-  return h("div", { class: "scroll" }, h("table", { class: "futures" + (withMarket ? " all" : "") },
-    h("thead", null, h("tr", null, head.map((c, i) => h("th", { class: i === 0 || (withMarket && i === 1) ? "l" : c === "Last Yes trade" ? "last" : "", scope: "col" }, c)))),
-    h("tbody", null, rows.flatMap(({ t, m }) => [h("tr", { class: withMarket && t.why ? "has-why" : "" }, h("td", { class: "l" }, teamLink(t.id, t.team)),
-      withMarket ? h("td", { class: "l" }, m.ahead ? `${m.label}, ${pollDay(m)}` : m.label) : "", h("td", null, h("b", null, chance(t.p))),
-      h("td", { class: "muted" }, chance(t.lo) === chance(t.hi) ? chance(t.lo) : `${chance(t.lo)}–${chance(t.hi)}`),
-      h("td", null, `${cents(t.bid)} / ${cents(t.ask)}`), h("td", { class: "muted last" }, lastTrade(t)),
-      h("td", null, t.edge > 0 ? `${t.side} at ${cents(t.price)}` : "–", h("span", { class: "last-small" }, "Last Yes: ", lastTrade(t))),
-      h("td", { class: t.value ? "up" : "muted" }, t.edge == null ? "–" : t.value ? h("b", null, signed(t.edge * 100, 1) + "¢") : signed(t.edge * 100, 1) + "¢")),
-      ...(withMarket && t.why ? [h("tr", { class: "why" }, h("td", { colspan: head.length }, t.why))] : [])]))));
+// What to know before trusting a row: the reason, a missing player (women), why it was held back.
+function futuresNote(t, withMarket) {
+  return [withMarket ? t.why : "", t.warn ? h("b", null, t.warn) : "",
+    t.skip === "size" ? "Held back: almost nothing is for sale at this price." : t.skip === "player" ? "Held back until our ratings catch up with that." : "",
+    (t.rivals || []).length && (t.value || t.skip) ? `This also leans on a rival missing a regular: ${t.rivals.join(", ")}.` : ""].filter(Boolean);
 }
+
+// One contract per row, for both sites. "wide" columns are dropped on phones, where the small line under the side replaces them.
+function futuresTable(rows, withMarket) {
+  const usd = (x) => x == null ? "–" : x >= 1 ? "$" + Math.round(x).toLocaleString() : x > 0 ? "<$1" : "$0";
+  const head = [["Team", "l"], ...(withMarket ? [["Market", "l"]] : []), ["Our chance"], ["Range", "wide"], ["Yes bid / ask", "wide"],
+    ["Last Yes trade", "wide"], ["Better side"], ["For sale", "wide"], ["Value"]];
+  return h("div", { class: "scroll" }, h("table", { class: "futures" },
+    h("thead", null, h("tr", null, head.map(([c, k]) => h("th", { class: k || "", scope: "col" }, c)))),
+    h("tbody", null, rows.flatMap(({ t, m }) => { const n = futuresNote(t, withMarket), good = t.edge > 0; return [
+      h("tr", { class: n.length ? "has-why" : "" }, h("td", { class: "l" }, teamLink(t.id, t.team)),
+        withMarket ? h("td", { class: "l" }, m.ahead ? `${m.label}, ${pollDay(m)}` : m.label) : "",
+        h("td", null, h("b", null, chance(t.p))),
+        h("td", { class: "wide muted" }, chance(t.lo) === chance(t.hi) ? chance(t.lo) : `${chance(t.lo)}–${chance(t.hi)}`),
+        h("td", { class: "wide" }, `${cents(t.bid)} / ${cents(t.ask)}`), h("td", { class: "wide muted" }, lastTrade(t)),
+        h("td", { class: "side" }, good ? `${t.side} at ${cents(t.price)}` : "–",
+          good ? h("span", { class: "small-line" }, `${usd(t.size)} for sale`) : "", h("span", { class: "small-line" }, "Last ", lastTrade(t, true))),
+        h("td", { class: "wide" }, good ? usd(t.size) : "–"),
+        h("td", { class: t.value ? "up" : "muted" }, t.edge == null ? "–" : h(t.value ? "b" : "span", null, signed(t.edge * 100, 1) + "¢"))),
+      ...(n.length ? [h("tr", { class: "why" }, h("td", { colspan: head.length }, n.flatMap((x, i) => i ? [" ", x] : [x])))] : [])]; }))));
+}
+
+// The words that differ between the two sites; the layout does not.
+const FUTURES_TEXT = {
+  men: () => ({
+    value: "Doubt the largest ones most: check for news our model does not see, such as an injury. Values in one market often win or lose together. Past counts look only at rank, results and whether a team beat a ranked one; our chance also uses votes and how strong each opponent was, so the two can differ.",
+    range: "Range, conferences: the lowest and highest chance when team strength comes from our stats ratings, betting-line ratings, both, or CollegeBasketballData's ratings. " +
+      "Range, next AP poll: where 90% of our chances fall when the model is refit 40 times on reshuffled past polls. It does not cover news or voters acting in a new way. Range, later polls: our two methods.",
+  }),
+  women: (F) => ({
+    value: `A value is held back when under $${F.min_size} is for sale or a missing player could make it false. Values in one market often win or lose together.`,
+    range: "Range: the lowest and highest chance when our ratings start from who is playing this season, from last season's team, or from nothing. " +
+      `Missing players come from box scores through ${F.players_through || "no date yet"}. We do not see injury reports, or freshmen before they play.`,
+  }),
+};
 
 async function renderFutures() {
   if (FUTURES === undefined) FUTURES = await fetchOptional("futures.json");
@@ -879,81 +907,37 @@ async function renderFutures() {
     app.replaceChildren(h("h1", null, "Kalshi futures"), h("p", { class: "muted" }, "No prices stored yet. They appear after the next update."));
     return;
   }
-  const F = FUTURES, M = F.markets, values = (list) => list.flatMap((m) => m.teams.filter((t) => t.value).map((t) => ({ t, m })))
-    .sort((a, b) => b.t.edge - a.t.edge), best = values(M.filter((m) => !m.ahead)), far = M.filter((m) => m.ahead), farBest = values(far);
+  const F = FUTURES, M = F.markets, words = FUTURES_TEXT[WOMEN() ? "women" : "men"](F);
+  const pickRows = (list, key) => list.flatMap((m) => m.teams.filter((t) => t[key]).map((t) => ({ t, m }))).sort((a, b) => b.t.edge - a.t.edge);
+  const far = M.filter((m) => m.ahead), best = pickRows(M.filter((m) => !m.ahead), "value"), farBest = pickRows(far, "value"), held = pickRows(M, "skip");
+  const listed = (rows) => rows.length ? futuresTable(rows.slice(0, 15), true) : h("p", null, "No contract qualifies at these prices.");
   const box = h("div");
-  const show = (key) => { const m = M.find((x) => x.key === key); box.replaceChildren(futuresTable(m.teams.map((t) => ({ t, m })), false)); };
+  const show = (key) => { const m = M.find((x) => x.key === key); box.replaceChildren(
+    h("p", { class: "sub" }, `${m.volume.toLocaleString()} contracts traded so far.` + (m.thin ? " Thinly traded: a small order can move these prices." : "")),
+    futuresTable(m.teams.map((t) => ({ t, m })), false)); };
   const pick = h("select", { "aria-label": "Market", onchange: (e) => show(e.target.value) },
     M.map((m) => h("option", { value: m.key }, m.label + (m.date ? `, ${pollDay(m)} poll` : "") + (m.ahead ? " (unproven)" : ""))));
   const when = F.quoted_at && new Date(F.quoted_at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   app.replaceChildren(h("h1", null, "Kalshi futures"),
-    h("p", { class: "sub" }, "Our chance next to Kalshi's price. " + (when ? `Prices from ${when}; check the current price before relying on a value. Last trade: the Yes price someone last paid, and how long before our prices that was. If it is old or never, the bid and ask are only offers.` : "No open prices stored.")),
+    h("p", { class: "sub" }, "Our chance next to Kalshi's price. " + (when ? `Prices from ${when}; check the current price before relying on a value.` : "No open prices stored.")),
     h("section", null, h("h2", null, "How it has done"), h("p", { class: "sub" }, futuresVerdict(F.evals)), futuresRecord(F.evals),
       F.evals.replay ? h("p", { class: "muted small" }, "Replay rows are rebuilt with the current model, which was changed on Dec 25, 2026 after seeing prices for the next poll. They are not a fair test; the live rows are.") : "",
       h("details", null, h("summary", null, "How this is scored"), h("p", { class: "muted small" },
-        "Live rows use prices and chances saved before the result. Replay rows use past Kalshi prices, with our model rebuilt from data before each price. " +
+        "Live rows use prices and chances saved before the result. " +
+        (F.evals.replay ? "Replay rows use past Kalshi prices, with our model rebuilt from data before each price. " : "") +
         "A miss is the average squared gap between the chance and the result (Brier score; lower is better). " +
         `A paper bet buys one $1 contract the first time its value reaches ${cents(F.min_edge)}, at the asking price plus the fee.`))),
     M.length ? h("section", null, h("h2", null, "Largest values"),
-      h("p", { class: "sub" }, `Expected profit per $1 contract after Kalshi's fee, if our chance is right. Listed when it is at least ${cents(F.min_edge)} and stays above zero across our whole range. Doubt the largest ones most: check for news our model does not see, such as an injury. Values in one market often win or lose together. Past counts look only at rank, results and whether a team beat a ranked one; our chance also uses votes and how strong each opponent was, so the two can differ.`),
-      best.length ? futuresTable(best.slice(0, 15), true) : h("p", null, "No contract qualifies at these prices.")) : "",
+      h("p", { class: "sub" }, `Expected profit per $1 contract after Kalshi's fee, if our chance is right. Listed when it is at least ${cents(F.min_edge)} and stays above zero across our whole range. ${words.value}`),
+      listed(best)) : "",
+    held.length ? h("section", null, h("h2", null, "Held back"),
+      h("p", { class: "sub" }, "The price looks good against our chance, but the note says why not to trust it."), futuresTable(held, true)) : "",
     far.length ? h("section", { class: "later-polls" }, h("h2", null, "AP polls 2 to 4 weeks out (unproven)"),
       h("p", { class: "sub" }, "New on Dec 25, 2026. In five past seasons these chances were closer than going by current rank alone. Against Kalshi's past prices for six polls this season, nearly all for exact-rank contracts, they were about even. Top 5 and top 10 contracts this far out had no prices to test until mid-December, so they have not been shown to beat the market. Few of these contracts trade, so a price may be old or hard to get. Listed when both of our methods find value. The final poll in April is not priced."),
-      farBest.length ? futuresTable(farBest.slice(0, 15), true) : h("p", null, "No contract qualifies at these prices.")) : "",
+      listed(farBest)) : "",
     M.length ? h("section", null, h("h2", null, "All markets"), h("div", { class: "filters" }, pick), box,
-      h("p", { class: "muted small" }, "Range, conferences: the lowest and highest chance when team strength comes from our stats ratings, betting-line ratings, both, or CollegeBasketballData's ratings. " +
-        "Range, next AP poll: where 90% of our chances fall when the model is refit 40 times on reshuffled past polls. It does not cover news or voters acting in a new way. Range, later polls: our two methods. A dash means neither side has value.")) : "");
-  if (M.length) show(M[0].key);
-}
-
-// The women's page: national title and conference tournaments (women_futures.py).
-function womenFuturesTable(rows, withMarket) {
-  const usd = (x) => x >= 1 ? "$" + Math.round(x).toLocaleString() : x > 0 ? "<$1" : "$0";
-  const cent = (x) => x == null ? "–" : `${+(x * 100).toFixed(1)}¢`;            // title prices move in tenths of a cent
-  const head = [["Team", "l"], ...(withMarket ? [["Market", "l"]] : []), ["Our chance"], ["Range", "wide"], ["Yes bid / ask", "wide"],
-    ["Better side"], ["For sale"], ["Traded", "wide"], ["Value"]];
-  const note = (t) => [withMarket ? t.why : "", t.warn ? h("b", null, t.warn) : "",
-    t.skip === "size" ? "Held back: almost nothing is for sale at this price." : t.skip === "player" ? "Held back until our ratings catch up with that." : "",
-    t.rivals.length && (t.value || t.skip) ? `This also leans on a rival missing a regular: ${t.rivals.join(", ")}.` : ""].filter(Boolean);
-  return h("div", { class: "scroll" }, h("table", { class: "wfutures" },
-    h("thead", null, h("tr", null, head.map(([c, k]) => h("th", { class: k || "", scope: "col" }, c)))),
-    h("tbody", null, rows.flatMap(({ t, m }) => { const n = note(t); return [h("tr", { class: n.length ? "has-why" : "" },
-      h("td", { class: "l" }, teamLink(t.id, t.team)), withMarket ? h("td", { class: "l" }, m.label) : "",
-      h("td", null, h("b", null, chance(t.p))),
-      h("td", { class: "wide muted" }, chance(t.lo) === chance(t.hi) ? chance(t.lo) : `${chance(t.lo)}–${chance(t.hi)}`),
-      h("td", { class: "wide" }, `${cent(t.bid)} / ${cent(t.ask)}`),
-      h("td", { class: "side" }, t.edge > 0 ? `${t.side} at ${cent(t.price)}` : "–"), h("td", null, t.edge > 0 ? usd(t.size) : "–"),
-      h("td", { class: "wide" }, Math.round(t.volume).toLocaleString()),
-      h("td", { class: t.value ? "up" : "muted" }, t.edge == null ? "–" : h(t.value ? "b" : "span", null, signed(t.edge * 100, 1) + "¢"))),
-      ...(n.length ? [h("tr", { class: "why" }, h("td", { colspan: head.length }, n.flatMap((x, i) => i ? [" ", x] : [x])))] : [])]; }))));
-}
-
-async function renderWomenFutures() {
-  if (FUTURES === undefined) FUTURES = await fetchOptional("futures.json");
-  if (!FUTURES) {
-    app.replaceChildren(h("h1", null, "Kalshi futures"), h("p", { class: "muted" }, "No prices stored yet. They appear after the next update."));
-    return;
-  }
-  const F = FUTURES, M = F.markets, all = M.flatMap((m) => m.teams.map((t) => ({ t, m }))).sort((a, b) => b.t.edge - a.t.edge);
-  const best = all.filter((x) => x.t.value), held = all.filter((x) => x.t.skip);
-  const when = new Date(F.quoted_at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-  const box = h("div");
-  const show = (key) => { const m = M.find((x) => x.key === key); box.replaceChildren(
-    h("p", { class: "sub" }, `${m.volume.toLocaleString()} contracts traded so far.` + (m.thin ? " Thinly traded: a small order can move these prices." : "")),
-    womenFuturesTable(m.teams.map((t) => ({ t, m })), false)); };
-  const pick = h("select", { "aria-label": "Market", onchange: (e) => show(e.target.value) }, M.map((m) => h("option", { value: m.key }, m.label)));
-  app.replaceChildren(h("h1", null, "Kalshi futures"),
-    h("p", { class: "sub" }, `Our chance next to Kalshi's price. Prices from ${when}; check the current price before relying on a value.`),
-    h("section", null, h("h2", null, "How it has done"), h("p", { class: "sub" }, futuresVerdict(F.evals)), futuresRecord(F.evals)),
-    M.length ? h("section", null, h("h2", null, "Largest values"),
-      h("p", { class: "sub" }, `Expected profit per $1 contract after Kalshi's fee, if our chance is right. Listed when it is at least ${cents(F.min_edge)}, stays above zero across our range, and at least $${F.min_size} is for sale. Values in one market often win or lose together.`),
-      best.length ? womenFuturesTable(best, true) : h("p", null, "No contract qualifies at these prices.")) : "",
-    held.length ? h("section", null, h("h2", null, "Held back"),
-      h("p", { class: "sub" }, "The price looks good against our chance, but the note says why not to trust it."), womenFuturesTable(held, true)) : "",
-    M.length ? h("section", null, h("h2", null, "All markets"), h("div", { class: "filters" }, pick), box,
-      h("p", { class: "muted small" }, "For sale: what it costs to buy everything offered at that price. Traded: contracts so far. " +
-        "Range: the lowest and highest chance when our ratings start from who is playing this season, from last season's team, or from nothing. " +
-        `Missing players come from box scores through ${F.players_through || "no date yet"}. We do not see injury reports, or freshmen before they play.`)) : "");
+      h("p", { class: "muted small" }, "Last Yes trade: the Yes price someone last paid, and how long before our prices that was. If it is old or never, the bid and ask are only offers. " +
+        "For sale: what it costs to buy everything offered at the better side's price. " + words.range + " A dash means neither side has value, or we have no number.")) : "");
   if (M.length) show(M[0].key);
 }
 

@@ -67,8 +67,7 @@ def site_checks(root: Path, prefix: str = "") -> list[tuple[str, str, int]]:
     checks.append(("#/model", "main .stat-tiles .tile", 3) if (root / "model.json").exists() else ("#/model", "main h1", 1))
     fu = root / "futures.json"
     priced = fu.exists() and json.loads(fu.read_text())["markets"]
-    table = "wfutures" if women else "futures"
-    checks.append(("#/futures", f"main table.{table} tbody tr", 5) if priced else ("#/futures", "main h1", 1))
+    checks.append(("#/futures", "main table.futures tbody tr", 5) if priced else ("#/futures", "main h1", 1))
     if (root / "recaps.json").exists():
         rid = json.loads((root / "recaps.json").read_text())[0]["id"]
         checks += [("#/games", "main .seg a[href='#/recaps']", 1),             # the way in from Games

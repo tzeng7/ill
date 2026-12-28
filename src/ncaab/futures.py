@@ -48,6 +48,7 @@ FIELD = {"ACC": {2025: 15}, "Big Ten": {2025: 15, 2026: 18}}
 DRIFT = 0.021
 MIN_EDGE = 0.03             # paper bets need this much expected profit per $1 contract, after the fee
 MAX_SPREAD = 0.20           # a wider bid-ask gap is not a usable market price
+THIN = 5000             # contracts ever traded in a market, below which the page calls it thinly traded
 OUTSIDE_DAYS = 3
 REPLAY_VERSION = 7          # raise it when a model behind these chances changes: the replay is then rebuilt
 POLL_COLS = {1: "p_1", 2: "p_top2", 3: "p_top3", 5: "p_top5", 10: "p_top10", 25: "p_top25"}
@@ -257,6 +258,32 @@ def value(p: float, bid: float | None, ask: float | None) -> dict | None:
         if best is None or v["edge"] > best["edge"]:
             best = v
     return best
+
+
+def for_sale(side: str, bid: float, ask: float, bid_size: float, ask_size: float) -> float | None:
+    """Dollars it takes to buy everything offered at the best price. Buying No fills a Yes bid."""
+    v = ask * ask_size if side == "Yes" else (1 - bid) * bid_size
+    return None if pd.isna(v) else float(v)
+
+
+def contract_row(r, team: str) -> dict:
+    """One contract as both sites' pages show it. `value` marks one that passes the paper-bet rule."""
+    v = value(r.model_p, r.yes_bid, r.yes_ask)
+    size = v and for_sale(v["side"], r.yes_bid, r.yes_ask, r.yes_bid_size, r.yes_ask_size)
+    return {"id": int(r.team_id), "team": team, "p": round(r.model_p, 4), "lo": round(r.model_lo, 4), "hi": round(r.model_hi, 4),
+            "bid": r.yes_bid, "ask": r.yes_ask, "side": v and v["side"], "price": v and round(v["price"], 4),
+            "edge": v and round(v["edge"], 4), "roi": v and round(v["roi"], 4),
+            "size": None if size is None else round(size, 2), "volume": 0 if pd.isna(r.volume) else round(r.volume),
+            "value": bool(v and v["edge"] >= MIN_EDGE and r.yes_ask - r.yes_bid <= MAX_SPREAD and holds(r, v["side"])),
+            "traded": bool(r.volume > 0),
+            "last_at": None if pd.isna(r.last_trade_at) else r.last_trade_at.isoformat(timespec="minutes") + "+00:00",
+            "last_price": None if pd.isna(r.last_price) else r.last_price}
+
+
+def traded(g: pd.DataFrame) -> dict:
+    """How much a market has traded, for the page."""
+    volume = float(g["volume"].sum())
+    return {"volume": round(volume), "thin": volume < THIN}
 
 
 def holds(row, side: str) -> bool:
@@ -641,20 +668,11 @@ def page(con: duckdb.DuckDBPyConnection, season: int) -> dict | None:
     nxt = pollproj.next_poll(con, season, latest) if latest else None
     for (source, kind, event), g in d.groupby(["source", "kind", "event_ticker"]):
         n, conf = (None if pd.isna(g["n"].iloc[0]) else int(g["n"].iloc[0])), g["conference"].iloc[0]
-        rows_ = []
-        for r in g.sort_values(["model_p", "yes_bid"], ascending=False).itertuples():
-            v = value(r.model_p, r.yes_bid, r.yes_ask)
-            ok = bool(v and v["edge"] >= MIN_EDGE and r.yes_ask - r.yes_bid <= MAX_SPREAD and holds(r, v["side"]))
-            rows_.append({"id": int(r.team_id), "team": names.get(int(r.team_id), r.team_name),
-                          "p": round(r.model_p, 4), "lo": round(r.model_lo, 4), "hi": round(r.model_hi, 4),
-                          "bid": r.yes_bid, "ask": r.yes_ask, "side": v and v["side"],
-                          "price": v and round(v["price"], 4), "edge": v and round(v["edge"], 4),
-                          "roi": v and round(v["roi"], 4), "value": ok, "traded": bool(r.volume > 0),
-                          "last_at": None if pd.isna(r.last_trade_at) else r.last_trade_at.isoformat(timespec="minutes") + "+00:00",
-                          "last_price": None if pd.isna(r.last_price) else r.last_price})
+        rows_ = [contract_row(r, names.get(int(r.team_id), r.team_name))
+                 for r in g.sort_values(["model_p", "yes_bid"], ascending=False).itertuples()]
         markets.append({"key": event, "kind": kind, "label": _label(kind, n, conf), "n": n, "conf": conf,
                         "date": None if pd.isna(g["target_date"].iloc[0]) else str(pd.Timestamp(g["target_date"].iloc[0]).date()),
-                        "teams": rows_})
+                        **traded(g), "teams": rows_})
         if source == "ahead":                                # polls from the latest one; shown as unproven
             days = (pd.Timestamp(g["target_date"].iloc[0]).date() - nxt.date()).days if nxt else 7
             markets[-1]["ahead"] = max(days // 7 + 1, 2)

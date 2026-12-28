@@ -390,6 +390,8 @@ uv run ncaab futures --women          # the women's title and conference tournam
 
 **Value.** Our chance minus the asking price minus Kalshi's taker fee (0.07 × price × (1 − price)), per $1 contract. The site lists it when it is 3¢ or more, still above zero across the whole range, and the bid-ask gap is 20¢ or less.
 
+**One page layout.** The men's and women's pages share one renderer (`renderFutures` in `app.js`) and one row format (`contract_row` in `futures.py`): same columns, order and wording. A section shows only when it has data, so later AP polls appear for men and held-back values for women. The amount for sale is shown for both, but only the women's page holds a value back for it.
+
 **Last trade.** The site shows the last Yes price paid and how long before our prices that was. Many contracts go days without a trade, so their bid and ask are only offers. One request per contract that has traded, and only when its volume has changed since the last run.
 
 **Why.** Each listed value has a short reason, written from the data at every site build (`futures_why.py`). A poll reason gives the week's results and how often past teams in the same spot did what the contract needs. A conference reason gives the rating gap, the games left against the best rivals, and the least favorable rating. The past counts are context only. Tested without the ranked-win part, on the 87 polls of 2022-26: when they differed from our held-out chance by more than 10 points (796 cases), our chance was closer in every season. The reasons do not change our chance, and do not cover injuries or news.
@@ -438,7 +440,7 @@ These contracts have had prices since December 16. The first that `--replay` can
 - **Conferences:** the same simulation as the men's, with 15 teams in the ACC and Big Ten fields.
 - **Range:** the lowest and highest chance when the ratings start from who is playing this season (ours), from last season's team, or from nothing.
 - **Missing players:** a regular averages 20 minutes. A Yes value is held back when one missed the team's latest game, until she has missed more games than she played. A No value is held back when one has played 5 games or fewer since missing 3 or more. A No also names rivals missing a regular. This reads box scores, not injury reports.
-- **For sale:** what everything offered at the best price costs. Under $10 the value is held back.
+- **For sale:** what everything offered at the better side's price costs. Under $10 the value is held back.
 
 Backtest on 2018, 2019 and 2021–2026 from December 23, using only data from before that day:
 

@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from ncaab import db, kalshi, ratings, women_futures as wf
+from ncaab import db, futures, kalshi, ratings, women_futures as wf
 
 NOW = datetime(2026, 12, 28, 12)
 AS_OF = date(2026, 12, 23)
@@ -101,6 +101,26 @@ def test_page_lists_and_holds_back_and_bets_follow(con):
     assert a["size"] == 320 and a["why"] == "We rate them No. 1 in the country, 7.0 points ahead of T2."
     assert p["markets"][0]["thin"] and p["evals"]["live"]["bets"]["bets"] == 2          # the held-back one is no bet
     assert "HELD BACK: Star" in wf.text(p)
+
+
+def test_both_pages_describe_a_contract_the_same_way(con):
+    rate(con, [1, 2, 3])
+    kalshi.save(con, pd.DataFrame([contract("A", 1, 0.6, 0.3, 0.32)]), NOW, "live")
+    m = wf.page(con, 2027)["markets"][0]
+    con.execute("UPDATE kalshi_markets SET kind = 'tourney', conference = 'SEC'")
+    n = futures.page(con, 2027)["markets"][0]
+    shared = n["teams"][0].keys() - {"why"}
+    assert {"size", "volume", "traded", "last_at", "last_price", "edge", "value"} <= shared
+    assert {k: m["teams"][0][k] for k in shared - {"team"}} == {k: n["teams"][0][k] for k in shared - {"team"}}
+    assert (m["volume"], m["thin"]) == (n["volume"], n["thin"])
+
+
+def test_an_unknown_amount_for_sale_is_not_shown_as_zero(con):
+    r = contract("A", 1, 0.6, 0.3, 0.32)
+    r.pop("yes_ask_size")
+    rate(con, [1, 2])
+    kalshi.save(con, pd.DataFrame([r]), NOW, "live")
+    assert wf.page(con, 2027)["markets"][0]["teams"][0]["size"] is None
 
 
 def test_old_prices_without_sizes_still_store(con):

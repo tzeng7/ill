@@ -27,7 +27,6 @@ CONF_SERIES = {"SEC": "KXNCAAWBSEC", "Big Ten": "KXNCAAWBBIGTEN", "ACC": "KXNCAA
 FIELD = {"ACC": 15, "Big Ten": 15}      # tournament field when the conference has more teams
 DRIFT = 0.026           # SD in points of a team's change per day until the games: 2.6 from December 23 to April
 MIN_SIZE = 10.0         # dollars for sale at the price; less is not a price anyone can use
-THIN = 5000             # contracts ever traded in a market, below which the page calls it thinly traded
 
 REGULAR_MIN = 20.0      # minutes a game
 REGULAR_GAMES = 3
@@ -190,12 +189,6 @@ def events(season: int) -> list[dict]:
         {"kind": "tourney", "conference": c, "event_ticker": f"{s}-{yy}"} for c, s in CONF_SERIES.items()]
 
 
-def for_sale(side: str, bid: float, ask: float, bid_size: float, ask_size: float) -> float:
-    """Dollars it takes to buy everything offered at the best price. Buying No fills a Yes bid."""
-    v = ask * ask_size if side == "Yes" else (1 - bid) * bid_size
-    return 0.0 if pd.isna(v) else float(v)
-
-
 def skip_reason(r, reg: pd.DataFrame) -> str | None:
     """Why this contract's value should not be used: 'player', 'size' or None."""
     v = futures.value(r.model_p, r.yes_bid, r.yes_ask)
@@ -204,7 +197,7 @@ def skip_reason(r, reg: pd.DataFrame) -> str | None:
     risky = "out" if v["side"] == "Yes" else "back"
     if ((reg["team_id"] == r.team_id) & (reg["status"] == risky)).any():
         return "player"
-    return "size" if for_sale(v["side"], r.yes_bid, r.yes_ask, r.yes_bid_size, r.yes_ask_size) < MIN_SIZE else None
+    return "size" if (futures.for_sale(v["side"], r.yes_bid, r.yes_ask, r.yes_bid_size, r.yes_ask_size) or 0) < MIN_SIZE else None
 
 
 def update(con: duckdb.DuckDBPyConnection, season: int, sd: float, as_of: date, now: datetime, get=None) -> dict:
@@ -225,7 +218,7 @@ def update(con: duckdb.DuckDBPyConnection, season: int, sd: float, as_of: date, 
     if len(d):
         reg = regulars(con, season, as_of)
         d["skip"] = [skip_reason(r, reg) for r in d.itertuples()]
-        stored = kalshi.save(con, d, now, "live")
+        stored = kalshi.save(con, kalshi.add_last_trades(con, d, get), now, "live")
     settled = 0
     try:
         settled = kalshi.settle(con, get)
@@ -269,24 +262,19 @@ def page(con: duckdb.DuckDBPyConnection, season: int) -> dict | None:
         g = d[d["event_ticker"] == e["event_ticker"]]
         if g.empty:
             continue
-        conf, volume = e.get("conference"), float(g["volume"].sum())
+        conf = e.get("conference")
         among = rt if conf is None else rt[rt["conference"] == conf]
         rows, hurt = [], set(reg.loc[reg["status"] == "out", "team_id"])
         rivals = [int(x) for x in g.loc[g["model_p"] >= RIVAL, "team_id"] if x in hurt]
         for r in g[(g["model_p"] >= 0.005) | (g["yes_bid"] >= 0.01)].sort_values(["model_p", "yes_bid"], ascending=False).itertuples():
-            t, v = int(r.team_id), futures.value(r.model_p, r.yes_bid, r.yes_ask)
-            ok = bool(v and v["edge"] >= futures.MIN_EDGE and r.yes_ask - r.yes_bid <= futures.MAX_SPREAD
-                      and futures.holds(r, v["side"]))
+            t = int(r.team_id)
+            c = futures.contract_row(r, rt["team"].get(t, r.team_name))
             skip = None if pd.isna(r.skip) else r.skip
-            rows.append({"id": t, "team": rt["team"].get(t, r.team_name), "p": round(r.model_p, 4),
-                         "lo": round(r.model_lo, 4), "hi": round(r.model_hi, 4), "bid": r.yes_bid, "ask": r.yes_ask,
-                         "side": v and v["side"], "price": v and round(v["price"], 4), "edge": v and round(v["edge"], 4),
-                         "size": v and round(for_sale(v["side"], r.yes_bid, r.yes_ask, r.yes_bid_size, r.yes_ask_size), 2),
-                         "volume": round(r.volume), "value": ok and skip is None, "skip": skip if ok else None,
-                         "warn": warning(reg, t), "rivals": [rt["team"].get(x, "") for x in rivals if x != t] if v and v["side"] == "No" else [],
+            rows.append({**c, "value": c["value"] and skip is None, "skip": skip if c["value"] else None,
+                         "warn": warning(reg, t), "rivals": [rt["team"].get(x, "") for x in rivals if x != t] if c["side"] == "No" else [],
                          "why": _why(among, t, conf)})
-        markets.append({"key": e["event_ticker"], "kind": e["kind"], "conf": conf, "volume": round(volume),
-                        "thin": volume < THIN, "label": "National title" if conf is None else f"{conf} tournament", "teams": rows})
+        markets.append({"key": e["event_ticker"], "kind": e["kind"], "conf": conf, **futures.traded(g),
+                        "label": "National title" if conf is None else f"{conf} tournament", "teams": rows})
     through = con.execute("SELECT max(start_date) FROM player_lines WHERE season = ?", [season]).fetchall()[0][0]
     return {"season": season, "quoted_at": last.isoformat(timespec="minutes") + "+00:00", "min_edge": futures.MIN_EDGE,
             "min_size": MIN_SIZE, "players_through": through and str(through.date()), "markets": markets, "evals": evaluate(con)}
