@@ -22,7 +22,10 @@ Tempo model, one observation per game:
 Preseason prior (optional): the ridge penalty pulls O, D, and T toward a
 starting value from last season's final ratings instead of toward zero. The
 pull is fixed while games accumulate, so its share of the fit fades as the
-season goes on.
+season goes on. With ROSTER_SHARE, part of the starting value comes from the
+teams this year's players were on last season (roster_start), or, with
+ROSTER_CREDIT, from what each of them did in the last season they played
+(player_start).
 """
 
 from __future__ import annotations
@@ -62,6 +65,18 @@ HCA_PRIOR_LAMBDA = 200_000.0
 # season start at average. 0 turns the prior off.
 # Set by backtest; see README "Preseason priors". Value in settings.json.
 PRIOR_REGRESS = _settings.prior_regress
+
+# Share of the starting point taken from where this year's players were last
+# season (roster_start); the rest is the team's own last season. 0 = off.
+# Set by backtest; see README "Preseason priors". Value in settings.json.
+ROSTER_SHARE = _settings.roster_share
+# Above 0, that share comes from player_start instead: points per 100 of net rating
+# credited per point of game score per 40 minutes above the player's own team, and how
+# many seasons back to look for one he played. Values in settings.json.
+ROSTER_CREDIT = _settings.roster_credit
+ROSTER_YEARS = _settings.roster_years
+PLAYED_MINUTES = 100.0      # fewer than this in a season (hurt, redshirt) and an earlier season speaks for the player
+CREDIT_SHRINK = 200.0       # minutes at which half of a player's production above his team counts
 
 # Recency weighting: a game's weight halves every HALF_LIFE_DAYS days. 0 = off.
 # Value in settings.json. Pass half_life_days=0 to fit() to turn it off.
@@ -201,6 +216,91 @@ def preseason_prior(con: duckdb.DuckDBPyConnection, season: int) -> pd.DataFrame
                          "t": r["adj_t"] - last.avg_tempo})
 
 
+def roster_start(con: duckdb.DuckDBPyConnection, season: int, as_of: date, prior: pd.DataFrame,
+                 share: float) -> pd.DataFrame:
+    """`prior` with `share` of each team's row replaced by its players' teams of last season.
+
+    Each player who has appeared by `as_of` brings the last-season rating of the team he played
+    most minutes for then, weighted by his minutes so far this season. A player with no minutes
+    last season (or no stored box scores) counts at his new team's own last-season rating, so a
+    team that kept its players, and every team when box scores are missing, starts as before.
+    """
+    m = con.execute("""
+        WITH past AS (SELECT athlete_id, team_id, sum(minutes) AS m FROM player_games
+                      WHERE season = ? AND minutes > 0 GROUP BY ALL),
+             main AS (SELECT athlete_id, team_id AS src FROM past
+                      QUALIFY row_number() OVER (PARTITION BY athlete_id ORDER BY m DESC, team_id) = 1),
+             now AS (SELECT athlete_id, team_id, sum(minutes) AS m FROM player_games
+                     WHERE season = ? AND minutes > 0 AND start_date::DATE <= ? GROUP BY ALL)
+        SELECT now.team_id, coalesce(main.src, now.team_id) AS src, sum(now.m) AS m
+        FROM now LEFT JOIN main USING (athlete_id) GROUP BY ALL ORDER BY ALL
+    """, [season - 1, season, as_of]).df()
+    if m.empty:
+        return prior
+    # Teams with no D1 games last season sit at average, as in fit().
+    came = prior.reindex(m["src"]).fillna(0.0).to_numpy() * m[["m"]].to_numpy()
+    came = pd.DataFrame(came, columns=prior.columns).groupby(m["team_id"]).sum()
+    came = came.div(m.groupby("team_id")["m"].sum(), axis=0)
+    own = prior.reindex(prior.index.union(came.index)).fillna(0.0)
+    return own * (1 - share) + came.reindex(own.index).fillna(own) * share
+
+
+_season_ends: dict[tuple, pd.DataFrame | None] = {}
+
+
+def _season_end(con: duckdb.DuckDBPyConnection, season: int) -> pd.DataFrame | None:
+    """preseason_prior(con, season + 1), kept in memory: backtests refit a season many times, and
+    each fit needs up to ROSTER_YEARS of these. The key changes when the season's games do."""
+    sig = con.execute("""SELECT count(*), sum(game_id::HUGEINT), sum(pts), sum(poss), max(start_date)
+                         FROM d1_team_games WHERE season = ?""", [season]).fetchall()[0]
+    key = (season, past_hca(con, season), *sig)
+    if key not in _season_ends:
+        _season_ends[key] = preseason_prior(con, season + 1)
+    return _season_ends[key]
+
+
+def player_start(con: duckdb.DuckDBPyConnection, season: int, as_of: date, prior: pd.DataFrame,
+                 share: float, credit: float, years: int) -> pd.DataFrame:
+    """`prior` with `share` of each team's row replaced by what its players did when they last played.
+
+    Like roster_start, with two differences. A player who missed last season (under PLAYED_MINUTES)
+    is judged on the latest of the past `years` seasons he did play. And on top of that season's team
+    rating he brings `credit` x his game score per 40 minutes above that team's average, shrunk for
+    few minutes, half on offense and half on defense. A player with no such season (a freshman)
+    counts at his new team's own last-season rating. Reads player_lines; without rows it returns `prior`.
+    """
+    now = con.execute("""SELECT athlete_id, team_id, sum(minutes) AS m FROM player_lines
+                         WHERE season = ? AND start_date::DATE <= ? GROUP BY ALL ORDER BY ALL""", [season, as_of]).df()
+    if now.empty:
+        return prior
+    cols = ["o", "d", "t"]
+    came = pd.DataFrame(np.nan, index=now["athlete_id"].unique(), columns=cols)
+    for back in range(1, years + 1):
+        # One row per player: the team he played most minutes for, all his seasons' stops counted apart.
+        past = con.execute("""
+            WITH p AS (SELECT athlete_id, team_id, sum(minutes) AS m, sum(game_score) AS gs
+                       FROM player_lines WHERE season = ? GROUP BY ALL),
+                 t AS (SELECT team_id, sum(gs) / sum(m) AS rate FROM p GROUP BY 1)
+            SELECT athlete_id, team_id, 40 * (gs / m - rate) * m / (m + ?) AS above
+            FROM p JOIN t USING (team_id) WHERE m >= ?
+            QUALIFY row_number() OVER (PARTITION BY athlete_id ORDER BY m DESC, team_id) = 1
+        """, [season - back, CREDIT_SHRINK, PLAYED_MINUTES]).df().set_index("athlete_id")
+        past = past[past.index.isin(came.index[came["o"].isna()])]
+        end = None if past.empty else prior if back == 1 else _season_end(con, season - back)
+        if end is None:
+            continue
+        v = end.reindex(past["team_id"])[cols].fillna(0.0).set_axis(past.index)    # unrated team: average
+        v["o"] += credit * past["above"] / 2
+        v["d"] -= credit * past["above"] / 2
+        came.loc[v.index] = v
+    own = prior.reindex(now["team_id"])[cols].fillna(0.0).to_numpy()
+    v = came.reindex(now["athlete_id"]).to_numpy()
+    v = np.where(np.isnan(v), own, v) * now[["m"]].to_numpy()
+    team = pd.DataFrame(v, columns=cols).groupby(now["team_id"]).sum().div(now.groupby("team_id")["m"].sum(), axis=0)
+    base = prior.reindex(prior.index.union(team.index)).fillna(0.0)
+    return base * (1 - share) + team.reindex(base.index).fillna(base) * share
+
+
 def fit(con: duckdb.DuckDBPyConnection, season: int, as_of: date | None = None,
         lam: float | None = None, half_life_days: float | None = None,
         prior_regress: float | None = None, prior: pd.DataFrame | None = None) -> Fit:
@@ -209,7 +309,8 @@ def fit(con: duckdb.DuckDBPyConnection, season: int, as_of: date | None = None,
     lam: ridge strength. Default EFF_LAMBDA with a prior, EFF_LAMBDA_NO_PRIOR without.
     prior_regress: share of last season's relative rating each team starts
     from (default PRIOR_REGRESS; 0 = no prior). prior: a precomputed
-    preseason_prior() result, to skip refitting last season in loops.
+    preseason_prior() result, to skip refitting last season in loops. ROSTER_SHARE of
+    the starting point follows this year's players (roster_start or player_start), either way.
     """
     prior_regress = PRIOR_REGRESS if prior_regress is None else prior_regress
     half_life_days = HALF_LIFE_DAYS if half_life_days is None else half_life_days
@@ -225,6 +326,10 @@ def fit(con: duckdb.DuckDBPyConnection, season: int, as_of: date | None = None,
         if prior is None:
             prior = preseason_prior(con, season)
         if prior is not None:
+            if ROSTER_SHARE and ROSTER_CREDIT:
+                prior = player_start(con, season, as_of, prior, ROSTER_SHARE, ROSTER_CREDIT, ROSTER_YEARS)
+            elif ROSTER_SHARE:
+                prior = roster_start(con, season, as_of, prior, ROSTER_SHARE)
             pr = prior.reindex(teams).fillna(0.0) * prior_regress
             o_p, d_p, t_p = pr["o"].to_numpy(), pr["d"].to_numpy(), pr["t"].to_numpy()
     if lam is None:

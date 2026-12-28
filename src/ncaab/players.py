@@ -61,6 +61,9 @@ def store(con: duckdb.DuckDBPyConnection, payloads: list[dict]) -> int:
     if not rows:
         return 0
     df = pd.DataFrame(rows)
+    # A few API box scores list a player under both teams. Keep the row with more minutes, else the first.
+    df = (df.sort_values("minutes", ascending=False, kind="stable", na_position="last")
+            .drop_duplicates(["game_id", "athlete_id"]).sort_index())
     df["start_date"] = pd.to_datetime(df["start_date"], utc=True).dt.tz_localize(None)
     keys = df[["game_id", "team_id"]].drop_duplicates()
     con.register("new_players", df)

@@ -2,13 +2,17 @@
   "men": {
     "ridge": 300.0,
     "half_life_days": 0,
-    "prior_regress": 0.8,
-    "margin_sd": 11.4
+    "prior_regress": 0.9,
+    "margin_sd": 11.4,
+    "roster_share": 0.75
   },
   "women": {
     "ridge": 200.0,
     "half_life_days": 120,
     "prior_regress": 1.0,
-    "margin_sd": 11.8
+    "margin_sd": 11.8,
+    "roster_share": 1.0,
+    "roster_credit": 5.0,
+    "roster_years": 3
   }
 }

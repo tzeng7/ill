@@ -33,7 +33,7 @@ The Men / Women switch in the header opens the women's copy at `/w/`.
 Each run does this:
 
 1. Runs the tests, then restores the database from the Actions cache.
-2. `uv run ncaab daily`: fetches games, player box scores and betting lines since the last stored game (2-day overlap), fetches ESPN play-by-play since the last stored day, refits the ratings, and refreshes the schedule when it is over 3 days old. About 3 API calls a run, plus 5 for a schedule refresh (and, once, 6 for last season's lines and 24 for its box scores). On the first run (empty cache) it also loads last season: about 45 calls. Play-by-play uses ESPN, not the API quota. Games stored before recaps existed are fetched from ESPN once more, newest first, within the same 15-minute limit, so the first runs take longer.
+2. `uv run ncaab daily`: fetches games, player box scores and betting lines since the last stored game (2-day overlap), fetches ESPN play-by-play since the last stored day, refits the ratings, and refreshes the schedule when it is over 3 days old. About 3 API calls a run, plus 5 for a schedule refresh (and, once, 6 for last season's lines and 24 for its box scores). On the first run (empty cache) it also loads last season: about 45 calls. `--history 2022` also loads each older season's games (about 25 calls) and box scores (about 24), once. Play-by-play uses ESPN, not the API quota. Games stored before recaps existed are fetched from ESPN once more, newest first, within the same 15-minute limit, so the first runs take longer.
 3. Saves the database back to the cache.
 4. `uv run ncaab daily --women`: rebuilds the women's database from the sportsdataverse files (no API calls, not cached). This step may fail without stopping the run.
 5. `uv run ncaab site --out site`: builds the static site. It makes no CBBD API calls. It does fetch Pinnacle's lines and ESPN's injury feed, and both fail soft. A bad row in `injuries.csv` or `brackets/<season>.csv` stops the run here.
@@ -89,7 +89,7 @@ To run the update every morning at 7:00, add this line with `crontab -e` (use yo
 |---|---|
 | `--season 2026` | Rate another season |
 | `--as-of 2027-02-01` | Use only games on or before that date |
-| `--prior 0.8` | Start each team at this share of last season's rating; `0` turns the prior off |
+| `--prior 0.9` | Start each team at this share of its preseason starting point (see "Preseason priors"); `0` turns the prior off |
 | `--ridge 300` | How hard each team is pulled toward its starting point (100 when there is no prior) |
 | `--half-life 30` | Weight recent games more (days until a game counts half) |
 | `--all` | Print all conferences |
@@ -279,7 +279,7 @@ The ratings are ridge fits, so they compress the extremes. Walk-forward, 2022–
 The dashboard has a women's copy at `/w/` (the Men / Women switch in the header). CBBD has no women's data, so it comes from the [sportsdataverse](https://github.com/sportsdataverse/sportsdataverse-data) season files: ESPN box scores and schedules, one Parquet file per season, CC BY 4.0, updated daily upstream. `src/ncaab/women.py` loads them into the same tables as the men's data, in `data/ncaaw.duckdb`.
 
 ```bash
-uv run ncaab daily --women              # this season (and last season once): no API calls, ~3 s
+uv run ncaab daily --women              # this season (and the last 3 once): no API calls, ~5 s
 uv run ncaab site --women --out site/w  # after the men's site, which replaces site/
 ```
 
@@ -294,9 +294,9 @@ The rating model is the men's, tested on women's games (2022–23 to 2025–26, 
 | Home-court edge | 2.85 pts | 3.02 pts |
 | Win-probability spread (`MARGIN_SD`) | 11.8 | 11.4 |
 
-Win probabilities landed within 2 points of actual results in every 10-point band (about 3,500 games each). The women now have their own settings (`src/ncaab/settings.json`): ridge 200 (men 300), recency half-life 120 days (men: off), and 100% of last season's rating as the starting point (men 80%). On the 2021–22 to 2025–26 holdout they beat the men's settings in all 5 seasons: margin RMSE 12.085 → 12.046, log loss 0.4858 → 0.4839, and in the NCAA tournaments (not used to choose them) RMSE 12.24 → 12.11. This season through Dec 13, margin RMSE fell from 13.08 to 12.98 and the margin slope from 1.09 to 1.00 (the old settings underpredicted margins). The win-probability spread stays 11.8: 12.3 helped the regular season by 0.0002 in log loss and hurt the tournaments by 0.002. Opponents' three-point percentage carried over from Nov–Dec to Jan–Mar at 0.00–0.07 for women (the team luck note uses these numbers); the share of threes allowed at 0.51–0.57.
+Win probabilities landed within 2 points of actual results in every 10-point band (about 3,500 games each). The women now have their own settings (`src/ncaab/settings.json`): ridge 200 (men 300), recency half-life 120 days (men: off), and 100% of last season's rating as the starting point (men 80% at the time). On the 2021–22 to 2025–26 holdout they beat the men's settings in all 5 seasons: margin RMSE 12.085 → 12.046, log loss 0.4858 → 0.4839, and in the NCAA tournaments (not used to choose them) RMSE 12.24 → 12.11. This season through Dec 13, margin RMSE fell from 13.08 to 12.98 and the margin slope from 1.09 to 1.00 (the old settings underpredicted margins). The win-probability spread stays 11.8: 12.3 helped the regular season by 0.0002 in log loss and hurt the tournaments by 0.002. Opponents' three-point percentage carried over from Nov–Dec to Jan–Mar at 0.00–0.07 for women (the team luck note uses these numbers); the share of threes allowed at 0.51–0.57.
 
-Not on the women's site yet: player pages and availability (needs the player box score files), shot profile and pace, betting lines (no free women's source found), and the bracket (the files have no seeds; a `brackets/w/<season>.csv` file would supply them in March).
+Not on the women's site yet: player pages and availability (the player box scores are loaded, but only for the ratings' starting point), shot profile and pace, betting lines (no free women's source found), and the bracket (the files have no seeds; a `brackets/w/<season>.csv` file would supply them in March).
 
 ## AP poll projection
 
@@ -473,11 +473,11 @@ Not in the data: zone vs man defense, charges, deflections. "Allows many threes"
 
 ## Preseason priors
 
-Each team starts the season at 80% of its rating from the end of last season, relative to the D1 average. This season's games then pull the team away from that starting point. The pull toward the start is fixed, worth about 4 games of possessions, so its share of the rating fades as games pile up. Teams with no D1 games last season start at average. Tempo works the same way.
+Each team starts the season from ratings of the end of last season, relative to the D1 average, times 0.9 (women: 1.0). For the men (the women's version is below), 25% of that is the team's own rating and 75% follows its players (`ratings.roster_start`): each player who has appeared this season brings the rating of the team he played most minutes for last season, weighted by his minutes so far. A player with no minutes last season counts at his new team's own rating, so a team that kept its players starts from its own. This season's games then pull the team away from that starting point. The pull toward the start is fixed, worth about 4 games of possessions, so its share of the rating fades as games pile up. Teams with no D1 games last season start at average. Tempo works the same way.
 
 This is the same idea KenPom uses early in the season. Without it, a team's December rating rests on about 10 games, which is noisy.
 
-Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared margin error against the no-prior model:
+**A start for every team at 80% of its own last season** (the men's setting until 2026-12-26) was tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared margin error against the no-prior model:
 
 | Games predicted | Games | RMSE without → with prior | Change |
 |---|---|---|---|
@@ -540,6 +540,37 @@ Tuned on 2023–2026, since 2022 has no earlier season stored. Change in squared
 ## Data notes
 
 - **Season labels:** season `2027` means 2026-27.
+**Following the players (men, 2026-12-26).** The settings were chosen among 20 on 2023 and 2024, then run once on 2025 and 2026. Error is margin RMSE on the same early and late cutoffs as above:
+
+| Games predicted | Games | Own last season only | Following the players |
+|---|---|---|---|
+| 2023 and 2024 (used to choose) | 9,688 | 11.317 | 11.307 |
+| 2025 | 4,763 | 11.364 | 11.335 |
+| 2026 | 4,725 | 11.471 | 11.450 |
+| 2025 and 2026, NCAA tournament | 134 | 10.899 | 10.895 |
+| 2027 to December 24 | 1,108 | 12.050 | 12.074 (within noise) |
+
+- The gain on 2025 and 2026 is about four standard errors in squared error, but small: 0.026 points against the 0.02 bar.
+- Also tried on 2023 and 2024: shrinking the start toward average when few players return gained 0.003; letting this season's games take over faster for new rosters was worse.
+- Downstream, on held-out men's seasons 2022–26: log loss per AP poll, summed over the cutoffs, fell from 26.87 to 26.73 before the week's games and from 12.25 to 12.17 after (about one standard error each). Polls 2 to 4 weeks out did not change (each within 0.1). Conference title chances moved by 0.02 or less in log loss: regular season slightly worse, tournament slightly better.
+- A player's old team stands in for his own quality, so a bench player from a strong team counts like a starter there. The women's version below credits production.
+
+**Following the players (women, 2026-12-27).** The women start entirely from their players (`ratings.player_start`), with two additions. A player with under 100 minutes last season is judged on the latest of the past 3 seasons he played (JuJu Watkins missed 2025–26 and counts from 2024–25). And each player brings, on top of his old team's rating, 5 × his game score per 40 minutes above that team's average, shrunk for few minutes. ESPN's player box scores, from the same source as the games, are in `player_lines`. The settings were chosen on 2018, 2019, 2021 and 2022, then checked on 2023–2026. Error is margin RMSE on the early and late cutoffs above:
+
+| Games predicted | Last season's team | Following the players |
+|---|---|---|
+| 2018, 2019, 2021, 2022 (used to choose) | 12.139 | 12.081 |
+| 2023–2026 | 12.041 | 11.973 |
+| 2023–2026, log loss | 0.4806 | 0.4774 |
+| 2023–2026, NCAA tournament | 11.872 | 11.852 |
+
+- Better in all 8 seasons. In the tournament, log loss is level (0.3795 → 0.3803).
+- Checks against overcorrecting, predicting the rest of each season from December 23: every credit from 2 to 8 beat the old start in all 8 seasons, moving teams 1.5 or 2 times as far did worse than moving them once, and shuffling the moves between teams did worse than the old start in 29 of 32 tries.
+- The old start overrated the fifth of teams that lost the most by 1.45 points a game and underrated the fifth that gained the most by 0.99. Those are now 0.33 and 0.07.
+- Games between two top-50 teams: no clear gain (mean error 10.16 → 10.15 on 2023–2026).
+- Freshmen count at their new team's own last-season rating, and a player who is hurt now still counts for the minutes he has played.
+- When a season's box scores are missing, every team starts from its own last season.
+
 - **Database path:** commands use `data/ncaab.duckdb`. Set `NCAAB_DB=data/ncaaw.duckdb` to run `ratings`, `matchup`, `profile` or `backtest` on the women's data.
 - **Rows per game:** `team_games` has two rows per game, one from each team's side. Each row also carries the opponent's box score as `opp_*` columns.
 - **Possessions:** `poss` = `FGA − OREB + TOV + 0.475 × FTA`, averaged over both teams. `api_poss` keeps the API's own estimate for comparison.
@@ -559,7 +590,7 @@ Browser smoke test of a built site: `uv run --with playwright python scripts/smo
 
 ## Next steps
 
-1. Better priors: account for returning minutes and transfers, not just last season's rating.
+1. Better priors: rate the players themselves, not just the teams they came from.
 2. Use player data in the scout skill: name who drives each strength. The dashboard already does this; `profile --json` and `matchup --json` do not.
 3. Rerun `ncaab absence` later in the season. Projections adjust for missing players only if it finds a reliable effect.
 4. Fill the gaps on the women's site: player pages, availability, shot profile and pace, and the bracket.
