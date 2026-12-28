@@ -24,7 +24,7 @@ A public dashboard on GitHub Pages, rebuilt twice a day and on every push to `ma
 | Availability | Your injury notes, then rotation players who missed recent games or lost minutes |
 | Bracket | After Selection Sunday: each team's chance to reach each round. Before it: last season's bracket as the model saw it the day before, next to what happened |
 | AP poll | Next week's AP Top 25, projected: each team's likely rank, 80% range, and chance to be top 25, top 10, and No. 1, plus how earlier projections did |
-| Futures | Kalshi's AP poll and conference futures: our chance, the price, the value after fees, and how past values turned out. The women's page covers the national title and conference tournaments |
+| Futures | Kalshi's AP poll, conference and player of the year futures: our chance, the price, the value after fees, and how past values turned out. The women's page covers the national title and conference tournaments |
 | Model | The report card: accuracy of the shown projections so far this season, next to the closing line, win-probability calibration, agreement with NET and the AP poll, data checks, and the trend |
 | Team (click any team) | Rating by week, opponent-adjusted percentiles, shot profile and pace, players to watch, regression watch, rotation with status, upcoming games, recent results |
 
@@ -390,7 +390,7 @@ uv run ncaab futures --women          # the women's title and conference tournam
 
 **Value.** Our chance minus the asking price minus Kalshi's taker fee (0.07 × price × (1 − price)), per $1 contract. The site lists it when it is 3¢ or more, still above zero across the whole range, and the bid-ask gap is 20¢ or less.
 
-**One page layout.** The men's and women's pages share one renderer (`renderFutures` in `app.js`) and one row format (`contract_row` in `futures.py`): same columns, order and wording. A section shows only when it has data, so later AP polls appear for men and held-back values for women. The amount for sale is shown for both, but only the women's page holds a value back for it.
+**One page layout.** The men's and women's pages share one renderer (`renderFutures` in `app.js`) and one row format (`contract_row` in `futures.py`): same columns, order and wording. A section shows only when it has data, so later AP polls appear for men and held-back values for women. The amount for sale is shown for both, but only the women's markets and player of the year hold a value back for it.
 
 **Last trade.** The site shows the last Yes price paid and how long before our prices that was. Many contracts go days without a trade, so their bid and ask are only offers. One request per contract that has traded, and only when its volume has changed since the last run.
 
@@ -431,6 +431,25 @@ These contracts have had prices since December 16. The first that `--replay` can
 | Tournament | 1.73 | 1.68 | 1.59 | 1.55 | 2.63 |
 
 **Replay, as of 2026-12-27** (five AP polls from November and December 2026 and the five March 2026 tournaments; other poll contracts had no usable price): on 126 contracts our miss was 0.033 and Kalshi's 0.044, a gap within the noise of ten events. 12 paper bets were expected to make $1.59 and made $1.56. The poll model was changed after looking at this season's prices, so this is not an independent test. **The model has not been shown to beat Kalshi's prices**; the live record will tell.
+
+### Player of the year
+
+`poy.py` prices the men's Wooden, Naismith and AP player of the year markets. **It is unproven.** `ncaab futures` runs it, and the Futures page lists it apart from the team markets.
+
+- **Chance:** a softmax over the 60 players with the best average Game Score, plus the AP preseason All-America team. It uses Game Score, team strength (from this season's margins) and the preseason team, with weights that change through the season.
+- **Training:** `poy_history.csv`, 14 seasons (2013–26) on six dates each, with the winners and the AP All-America teams. Box scores are from CollegeBasketballData; awards were read from Wikipedia.
+- **Range:** the chance without the preseason vote and with it; ours is the average. The vote helped in 8 of 14 held-out seasons, which is within noise.
+- **Held back:** Yes on a player who missed his team's last game, and prices with under $10 for sale.
+- **Each fall:** add the new AP preseason team to `PRESEASON` in `poy.py`. Without it the season is priced without that vote.
+
+| Each season held out | Dec 1 | Dec 24 | Jan 15 | Feb 5 | Feb 25 | Mar 14 |
+|---|---|---|---|---|---|---|
+| Log loss of the winner's chance (even guess over 60 players: 4.09) | 2.57 | 1.71 | 1.18 | 0.88 | 1.00 | 0.95 |
+| Winner's median rank | 3 | 2 | 1 | 1 | 1.5 | 1.5 |
+| Our favorite: said | 26% | 41% | 46% | 54% | 52% | 58% |
+| Our favorite: won | 31% | 29% | 57% | 71% | 50% | 50% |
+
+**Against Kalshi** there is one past market with prices, Naismith 2026, and Kalshi was closer until February. On December 25, 2025 the winner, Cameron Boozer, was at 46–60 cents there and 16% here; on January 16, 63–69 cents and 26%; on February 6, 81–86 cents and 79%.
 
 ### Women's futures
 
@@ -612,6 +631,7 @@ This is the same idea KenPom uses early in the season. Without it, a team's Dece
 | `src/ncaab/pollproj.py` | AP poll projection: voter model, simulation, backtest |
 | `src/ncaab/kalshi.py` | Kalshi futures prices, price history and results |
 | `src/ncaab/women_futures.py` | Women's futures: title simulation, missing regulars, values held back, backtest |
+| `src/ncaab/poy.py` | Men's player of the year: chances, Kalshi prices, backtest (training data in `poy_history.csv`) |
 | `src/ncaab/futures.py` | Futures: conference simulation, chances, value, backtest, replay, evals |
 | `src/ncaab/report.py` | Report card: data checks, accuracy so far, NET and AP comparison |
 | `src/ncaab/tune.py` | Weekly settings search with the acceptance bars |

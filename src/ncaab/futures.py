@@ -556,6 +556,7 @@ def _priced(con: duckdb.DuckDBPyConnection, source: str) -> pd.DataFrame:
     d["mid"] = (d["yes_bid"] + d["yes_ask"]) / 2
     # Contracts that share a result: one AP poll, or one conference's race.
     d["group"] = np.where(d["target_date"].notna(), d["target_date"].astype(str), d["event_ticker"])
+    d.loc[d["kind"] == "poy", "group"] = "poy " + d["season"].astype(str)       # the awards nearly always agree
     return d
 
 
@@ -622,15 +623,15 @@ def _bets(b: pd.DataFrame) -> dict | None:
 
 def evaluate(con: duckdb.DuckDBPyConnection) -> dict:
     """Accuracy against Kalshi and paper bets, separately for live prices, polls 2 to 4 weeks
-    out ('ahead'), and the replays of both."""
+    out ('ahead'), player of the year ('awards', ncaab.poy), and the replays of the first two."""
     out = {}
-    for source in ("live", "ahead", "replay", "replay_ahead"):
+    for source in ("live", "ahead", "awards", "replay", "replay_ahead"):
         d = _priced(con, source)
         if d.empty:
             continue
-        b = paper_bets(d)
+        b = paper_bets(d[d["skip"].isna()])                  # a value held back is not a bet
         kinds = {"AP poll": d["kind"].isin(("top", "rank")), "Regular season": d["kind"] == "reg",
-                 "Conference tournament": d["kind"] == "tourney"}
+                 "Conference tournament": d["kind"] == "tourney", "Player of the year": d["kind"] == "poy"}
         out[source] = {"from": str(d["quoted_at"].min().date()), "to": str(d["quoted_at"].max().date()),
                        "all": accuracy(d), "bets": _bets(b),
                        "by_kind": {k: {"accuracy": accuracy(d[m]),
@@ -724,12 +725,14 @@ def text(p: dict | None, top: int = 15) -> str:
     if p is None:
         return "no Kalshi prices stored yet"
     L = []
-    for source, name in (("live", "Live record"), ("ahead", "AP polls 2 to 4 weeks out"), ("replay", "Replay of past prices"),
+    for source, name in (("live", "Live record"), ("ahead", "AP polls 2 to 4 weeks out"), ("awards", "Player of the year"), ("replay", "Replay of past prices"),
                          ("replay_ahead", "Replay of polls 2 to 4 weeks out")):
         e = p["evals"].get(source)
         if not e:
             continue
         a, b = e["all"], e["bets"]
+        if not a and not b:
+            continue
         L.append(f"{name}, {e['from']} to {e['to']}:")
         if a:
             L.append(f"  accuracy on {a['contracts']} settled contracts ({a['events']} separate events): Brier "

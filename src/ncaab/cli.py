@@ -759,7 +759,7 @@ def cmd_polls(args) -> None:
 
 def cmd_futures(args) -> None:
     """Kalshi futures: fetch prices, price them with our model, store both, and score past ones."""
-    from ncaab import futures, matchup, pollahead
+    from ncaab import futures, matchup, pollahead, poy
     con, league, st = _league_db(args)
     season, now = args.season, datetime.now(timezone.utc).replace(tzinfo=None)
     try:
@@ -776,6 +776,9 @@ def cmd_futures(args) -> None:
             print("\nAP polls 2 to 4 weeks out, each season held out: log loss per poll, from the day a poll comes out "
                   "('start') and once that week's games are over ('end'):")
             print(pollahead.summarize(pollahead.backtest(con, past, st.margin_sd)).round(2).to_string())
+            print("\nPlayer of the year, 2013-26, each season held out: log loss of the winner's chance, his median rank, "
+                  "and how often our favorite won:")
+            print(poy.summarize(poy.backtest()).round(2).to_string())
             return
         if args.replay:
             for s in (season - 1, season):
@@ -800,7 +803,15 @@ def cmd_futures(args) -> None:
                 print(f"warning: {e}", file=sys.stderr)
             if r["unmatched"]:
                 print(f"warning: no team match for {r['unmatched']}", file=sys.stderr)
+            try:
+                a = poy.update(con, season, matchup.latest_as_of(con, season), now)
+                print(f"{a['stored']} player of the year contracts priced (unproven)")
+                if a["unmatched"]:
+                    print(f"not in any box score this season, so not priced: {', '.join(a['unmatched'])}")
+            except Exception as e:                           # the team markets still show
+                print(f"warning: player of the year not priced ({type(e).__name__}: {e})", file=sys.stderr)
         print(futures.text(futures.page(con, season), args.top))
+        print("\n" + poy.text(poy.page(con, season)))
         if not args.no_fetch and r["errors"] and not r["stored"]:
             raise SystemExit("no futures priced")
     finally:

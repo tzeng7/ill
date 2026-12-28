@@ -824,10 +824,10 @@ const chance = (p) => p > 0 && p < 0.01 ? "<1%" : p < 1 && p > 0.99 ? ">99%" : p
 const money = (x) => (x < 0 ? "−" : "") + "$" + Math.abs(x).toFixed(2);
 
 function futuresRecord(E) {
-  const names = [["live", "Live"], ["ahead", "Later polls"], ["replay", "Replay"], ["replay_ahead", "Later polls, replay"]].filter(([k]) => E[k]);
+  const names = [["live", "Live"], ["ahead", "Later polls"], ["awards", "Player of the year"], ["replay", "Replay"], ["replay_ahead", "Later polls, replay"]].filter(([k]) => E[k]);
   if (!names.length) return h("p", null, "No contract has been scored yet.");
   const se = (a) => a.gap_se == null || Math.abs(a.gap) < 2 * a.gap_se ? "No clear difference" : a.gap < 0 ? "Ours" : "Kalshi";
-  const rows = names.flatMap(([k, name]) => [["All", { accuracy: E[k].all, bets: E[k].bets }], ...(k.endsWith("ahead") ? [] : Object.entries(E[k].by_kind))]
+  const rows = names.flatMap(([k, name]) => [["All", { accuracy: E[k].all, bets: E[k].bets }], ...(k.endsWith("ahead") || k === "awards" ? [] : Object.entries(E[k].by_kind))]
     .map(([kind, x]) => { const a = x.accuracy, b = x.bets; return h("tr", null,
       h("td", { class: "l" }, `${name}: ${kind === "All" ? "all" : kind}`),
       h("td", null, a ? a.contracts : 0), h("td", null, a ? a.brier.toFixed(3) : "–"),
@@ -863,19 +863,19 @@ function lastTrade(t, short) {
 // What to know before trusting a row: the reason, a missing player (women), why it was held back.
 function futuresNote(t, withMarket) {
   return [withMarket ? t.why : "", t.warn ? h("b", null, t.warn) : "",
-    t.skip === "size" ? "Held back: almost nothing is for sale at this price." : t.skip === "player" ? "Held back until our ratings catch up with that." : "",
+    t.skip === "size" ? "Held back: almost nothing is for sale at this price." : t.skip !== "player" ? "" : t.player ? "Held back: he missed his team's last game." : "Held back until our ratings catch up with that.",
     (t.rivals || []).length && (t.value || t.skip) ? `This also leans on a rival missing a regular: ${t.rivals.join(", ")}.` : ""].filter(Boolean);
 }
 
 // One contract per row, for both sites. "wide" columns are dropped on phones, where the small line under the side replaces them.
 function futuresTable(rows, withMarket) {
   const usd = (x) => x == null ? "–" : x >= 1 ? "$" + Math.round(x).toLocaleString() : x > 0 ? "<$1" : "$0";
-  const head = [["Team", "l"], ...(withMarket ? [["Market", "l"]] : []), ["Our chance"], ["Range", "wide"], ["Yes bid / ask", "wide"],
+  const head = [[rows.some(({ t }) => t.player) ? "Player" : "Team", "l"], ...(withMarket ? [["Market", "l"]] : []), ["Our chance"], ["Range", "wide"], ["Yes bid / ask", "wide"],
     ["Last Yes trade", "wide"], ["Better side"], ["For sale", "wide"], ["Value"]];
   return h("div", { class: "scroll" }, h("table", { class: "futures" },
     h("thead", null, h("tr", null, head.map(([c, k]) => h("th", { class: k || "", scope: "col" }, c)))),
     h("tbody", null, rows.flatMap(({ t, m }) => { const n = futuresNote(t, withMarket), good = t.edge > 0; return [
-      h("tr", { class: n.length ? "has-why" : "" }, h("td", { class: "l" }, teamLink(t.id, t.team)),
+      h("tr", { class: n.length ? "has-why" : "" }, h("td", { class: "l" }, t.player ? `${t.player} ` : "", teamLink(t.id, t.team)),
         withMarket ? h("td", { class: "l" }, m.ahead ? `${m.label}, ${pollDay(m)}` : m.label) : "",
         h("td", null, h("b", null, chance(t.p))),
         h("td", { class: "wide muted" }, chance(t.lo) === chance(t.hi) ? chance(t.lo) : `${chance(t.lo)}–${chance(t.hi)}`),
@@ -900,6 +900,20 @@ const FUTURES_TEXT = {
       `Missing players come from box scores through ${F.players_through || "no date yet"}. We do not see injury reports, or freshmen before they play.`,
   }),
 };
+
+// Player of the year (poy.py, men only): a table per award, from the same contract rows.
+function awardsSection(A) {
+  const box = h("div"), show = (key) => box.replaceChildren(futuresTable(A.markets.find((m) => m.key === key).teams.map((t) => ({ t })), false));
+  const pick = h("select", { "aria-label": "Award", onchange: (e) => show(e.target.value) }, A.markets.map((m) => h("option", { value: m.key }, m.label)));
+  show(A.markets[0].key);
+  return h("section", { class: "awards" }, h("h2", null, "Player of the year (unproven)"),
+    h("p", { class: "sub" }, "Our chance comes from box scores, team strength and the AP preseason All-America vote. In 14 past seasons, from Dec 24, the winner was usually in our top two. " +
+      "But last season Kalshi's prices were closer than ours until February: on Dec 25 it had the winner, Cameron Boozer, at 46–60¢ and we had him at 16%. Trust the price over us when they disagree. " +
+      (A.markets.some((m) => m.teams.some((t) => t.value)) ? "Values in bold pass the same test as the team markets." : "No contract has value at these prices.")),
+    h("div", { class: "filters" }, pick), box,
+    A.unlisted.length ? h("p", { class: "small" }, "No Kalshi contract: " + A.unlisted.map((x) => `${x.player} (${x.team}), ${chance(x.p)}`).join("; ") + ".") : "",
+    h("p", { class: "muted small" }, "Range: our chance without the preseason vote and with it. The three awards almost always go to one player, so they share a chance. We do not see injury reports; a player who missed his team's last game is held back."));
+}
 
 async function renderFutures() {
   if (FUTURES === undefined) FUTURES = await fetchOptional("futures.json");
@@ -935,6 +949,7 @@ async function renderFutures() {
     far.length ? h("section", { class: "later-polls" }, h("h2", null, "AP polls 2 to 4 weeks out (unproven)"),
       h("p", { class: "sub" }, "New on Dec 25, 2026. In five past seasons these chances were closer than going by current rank alone. Against Kalshi's past prices for six polls this season, nearly all for exact-rank contracts, they were about even. Top 5 and top 10 contracts this far out had no prices to test until mid-December, so they have not been shown to beat the market. Few of these contracts trade, so a price may be old or hard to get. Listed when both of our methods find value. The final poll in April is not priced."),
       listed(farBest)) : "",
+    F.awards ? awardsSection(F.awards) : "",
     M.length ? h("section", null, h("h2", null, "All markets"), h("div", { class: "filters" }, pick), box,
       h("p", { class: "muted small" }, "Last Yes trade: the Yes price someone last paid, and how long before our prices that was. If it is old or never, the bid and ask are only offers. " +
         "For sale: what it costs to buy everything offered at the better side's price. " + words.range + " A dash means neither side has value, or we have no number.")) : "");

@@ -338,12 +338,12 @@ CREATE TABLE IF NOT EXISTS kalshi_markets (
     ticker       VARCHAR PRIMARY KEY,
     event_ticker VARCHAR NOT NULL,
     season       INTEGER NOT NULL,
-    kind         VARCHAR NOT NULL,          -- 'top' (AP top N), 'rank' (AP exactly N), 'reg', 'tourney', 'title'
+    kind         VARCHAR NOT NULL,          -- 'top' (AP top N), 'rank' (AP exactly N), 'reg', 'tourney', 'title', 'poy'
     n            INTEGER,                   -- N for 'top' and 'rank'
     conference   VARCHAR,                   -- for 'reg' and 'tourney'
     target_date  DATE,                      -- the poll's release date, for 'top' and 'rank'
-    team_name    VARCHAR NOT NULL,          -- Kalshi's
-    team_id      INTEGER,                   -- ours; NULL when the name did not match
+    team_name    VARCHAR NOT NULL,          -- Kalshi's; the player's name for 'poy'
+    team_id      INTEGER,                   -- ours (the player's team for 'poy'); NULL when the name did not match
     settle_value DOUBLE                     -- what a Yes contract paid, 0-1 (ties split); NULL = open
 );
 
@@ -353,7 +353,8 @@ CREATE TABLE IF NOT EXISTS kalshi_markets (
 CREATE TABLE IF NOT EXISTS kalshi_quotes (
     quoted_at  TIMESTAMP NOT NULL,          -- UTC
     ticker     VARCHAR NOT NULL,
-    source     VARCHAR NOT NULL,            -- 'live', 'ahead' (AP polls 2-4 weeks out, unproven), or
+    source     VARCHAR NOT NULL,            -- 'live', 'ahead' (AP polls 2-4 weeks out, unproven),
+                                            -- 'awards' (player of the year, unproven), or
                                             -- 'replay' (past prices, model rebuilt as of then)
     yes_bid    DOUBLE,
     yes_ask    DOUBLE,
@@ -367,7 +368,7 @@ ALTER TABLE kalshi_quotes ADD COLUMN IF NOT EXISTS last_trade_at TIMESTAMP;   --
 ALTER TABLE kalshi_quotes ADD COLUMN IF NOT EXISTS last_price DOUBLE;         -- its Yes price. NULL: never traded, or not looked up
 ALTER TABLE kalshi_quotes ADD COLUMN IF NOT EXISTS yes_bid_size DOUBLE;   -- contracts wanted at yes_bid; NULL before 2026-12-28
 ALTER TABLE kalshi_quotes ADD COLUMN IF NOT EXISTS yes_ask_size DOUBLE;   -- contracts for sale at yes_ask
-ALTER TABLE kalshi_quotes ADD COLUMN IF NOT EXISTS skip VARCHAR;          -- women: why a value was held back, 'player' or 'size'
+ALTER TABLE kalshi_quotes ADD COLUMN IF NOT EXISTS skip VARCHAR;          -- women and 'awards': why a value was held back, 'player' or 'size'
 
 -- The model version (futures.REPLAY_VERSION) behind the stored replay rows. At most one row.
 CREATE TABLE IF NOT EXISTS kalshi_replay (

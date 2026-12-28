@@ -27,7 +27,7 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
-from . import blowout, espn, futures, ingest, lineratings, notes, odds, pbp, players, profile, ratings, recap, schedule, women_futures
+from . import blowout, espn, futures, ingest, lineratings, notes, odds, pbp, players, poy, profile, ratings, recap, schedule, women_futures
 from .matchup import MARGIN_SD, Side, latest_as_of, predict
 
 POWER_CONFS = ["ACC", "Big Ten", "Big 12", "SEC", "Big East"]
@@ -407,6 +407,8 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
         _write(out / "model.json", mp)
     fp = (futures if league == "men" else women_futures).page(con, season)
     if fp is not None:
+        if league == "men":
+            fp["awards"] = poy.page(con, season)
         _write(out / "futures.json", fp)
 
     # Recaps of finished games (ESPN play-by-play). A game's file is only written when stored.
