@@ -24,7 +24,7 @@ A public dashboard on GitHub Pages, rebuilt twice a day and on every push to `ma
 | Availability | Your injury notes, then rotation players who missed recent games or lost minutes |
 | Bracket | After Selection Sunday: each team's chance to reach each round. Before it: last season's bracket as the model saw it the day before, next to what happened |
 | AP poll | Next week's AP Top 25, projected: each team's likely rank, 80% range, and chance to be top 25, top 10, and No. 1, plus how earlier projections did |
-| Futures | Kalshi's AP poll and conference futures: our chance, the price, the value after fees, and how past values turned out (men only) |
+| Futures | Kalshi's AP poll and conference futures: our chance, the price, the value after fees, and how past values turned out. The women's page covers the national title and conference tournaments |
 | Model | The report card: accuracy of the shown projections so far this season, next to the closing line, win-probability calibration, agreement with NET and the AP poll, data checks, and the trend |
 | Team (click any team) | Rating by week, opponent-adjusted percentiles, shot profile and pace, players to watch, regression watch, rotation with status, upcoming games, recent results |
 
@@ -376,6 +376,7 @@ Each projection the site shows is stored (`poll_projections`) and scored on the 
 uv run ncaab futures                  # fetch prices, price them, store both, show the values
 uv run ncaab futures --replay         # also price contracts that already paid out, at their old prices
 uv run ncaab futures --backtest       # score the model on past seasons (no prices)
+uv run ncaab futures --women          # the women's title and conference tournaments (also with --backtest)
 ```
 
 **What is priced (men).** The next AP poll and the polls 2 to 4 weeks out (top 5, 10, 25 and exact rank 1, 2, 3), and the regular-season and tournament champions of the ACC, Big Ten, Big 12, SEC and Big East. The final AP poll in April, later weekly polls, and national title, seed and win-total markets are not priced.
@@ -428,6 +429,25 @@ These contracts have had prices since December 16. The first that `--replay` can
 | Tournament | 1.73 | 1.68 | 1.59 | 1.55 | 2.63 |
 
 **Replay, as of 2026-12-27** (five AP polls from November and December 2026 and the five March 2026 tournaments; other poll contracts had no usable price): on 126 contracts our miss was 0.033 and Kalshi's 0.044, a gap within the noise of ten events. 12 paper bets were expected to make $1.59 and made $1.56. The poll model was changed after looking at this season's prices, so this is not an independent test. **The model has not been shown to beat Kalshi's prices**; the live record will tell.
+
+### Women's futures
+
+`women_futures.py` prices the national title and the SEC, Big Ten, ACC, Big 12 and Big East tournaments. Only the title has real volume: about 358,000 contracts on 2026-12-28, against about 300 to 1,500 for each conference. AP poll, seed, round and win-total markets are not priced.
+
+- **Title:** 20,000 simulated tournaments. Each shifts every team at random (2.6 points from December 23, shrinking to 0 by April), picks and seeds 64 teams, and gives the top-4 seeds home games for two rounds. Nothing is priced from Selection Sunday on, because the real bracket is not used.
+- **Conferences:** the same simulation as the men's, with 15 teams in the ACC and Big Ten fields.
+- **Range:** the lowest and highest chance when the ratings start from who is playing this season (ours), from last season's team, or from nothing.
+- **Missing players:** a regular averages 20 minutes. A Yes value is held back when one missed the team's latest game, until she has missed more games than she played. A No value is held back when one has played 5 games or fewer since missing 3 or more. A No also names rivals missing a regular. This reads box scores, not injury reports.
+- **For sale:** what everything offered at the best price costs. Under $10 the value is held back.
+
+Backtest on 2018, 2019 and 2021–2026 from December 23, using only data from before that day:
+
+| Market | Races | Log loss | Guessing evenly | Favorite: said | Favorite: won |
+|---|---|---|---|---|---|
+| Conference tournaments | 40 | 1.00 | 2.59 | 58% | 58% |
+| National title | 8 | 1.96 | 4.58 | 42% | 38% |
+
+This tests the chances, not the prices: there is no replay of past women's prices, so no value has been shown to make money. Over all dates, a title favorite above 50% came up in three seasons and won in one, which is too few to judge.
 
 ## Report card and weekly tuning
 
@@ -589,6 +609,7 @@ This is the same idea KenPom uses early in the season. Without it, a team's Dece
 | `src/ncaab/polls.py` | AP polls from ESPN, every week of a season |
 | `src/ncaab/pollproj.py` | AP poll projection: voter model, simulation, backtest |
 | `src/ncaab/kalshi.py` | Kalshi futures prices, price history and results |
+| `src/ncaab/women_futures.py` | Women's futures: title simulation, missing regulars, values held back, backtest |
 | `src/ncaab/futures.py` | Futures: conference simulation, chances, value, backtest, replay, evals |
 | `src/ncaab/report.py` | Report card: data checks, accuracy so far, NET and AP comparison |
 | `src/ncaab/tune.py` | Weekly settings search with the acceptance bars |
