@@ -90,6 +90,9 @@ def cmd_update(args) -> None:
 
 
 
+BOX_GAP_DAYS = 7       # a past season's box scores are complete when they reach its last week
+
+
 def _last_date(con, sql: str, season: int):
     v = con.execute(sql, [season]).fetchall()[0][0]
     return None if v is None else v.date()
@@ -202,6 +205,9 @@ def cmd_women_daily(args) -> None:
         con.close()
     if "prev_rows" in r:
         print(f"women: bootstrap season {args.season - 1}: {r['prev_rows']} rows")
+    if "players_failed" in r:
+        print(f"warning: women's player box scores not refreshed ({r['players_failed']}); "
+              "ratings start from the ones stored", file=sys.stderr)
     print(f"women: {r['rows']} game rows, {r['schedule']} scheduled games"
           + (f", ratings through {r['as_of']} ({r['games']} games)" if "as_of" in r else ", nothing to rate yet"))
 
@@ -269,19 +275,34 @@ def cmd_daily(args) -> None:
         n = players.fetch(source(), con, start, end)
         print(f"players {start} -> {end}: {n} rows")
 
-    # 3a. Last season's box scores once, for the player pages (last season's line and
-    #     three-point shooting). Optional: a failure leaves those notes out.
-    try:
-        if con.execute("SELECT count(*) FROM player_games WHERE season = ?", [prev]).fetchall()[0][0] == 0:
-            p0, p1 = ingest.season_window(prev)
+    # 3a. Past seasons' box scores, once (about 24 calls a season): last season's for the
+    #     player pages and for where this year's players came from (ratings.roster_start);
+    #     older ones (--history) so the poll model and tuning see ratings built the same
+    #     way. Optional: without them teams start from their own last season. A season cut
+    #     short resumes where it stopped.
+    loaded = set()
+    for s in range(prev, (args.history or prev) - 1, -1):       # the most needed season first
+        try:
+            have = _last_date(con, "SELECT max(start_date) FROM player_games WHERE season = ?", s)
+            played = _last_date(con, "SELECT max(start_date) FROM team_games WHERE season = ?", s)
+            if played is None or (have and have >= played - timedelta(days=BOX_GAP_DAYS)):
+                continue
+            p0, p1 = ingest.season_window(s)
+            p0 = max(p0, have - timedelta(days=2)) if have else p0
             _check_budget(con, players.planned_calls(p0, p1), args.force)
             n = players.fetch(source(), con, p0, p1)
-            print(f"players season {prev}: {n} rows")
-    except SystemExit:
-        raise
-    except Exception as e:
-        print(f"warning: last season's box scores not loaded ({type(e).__name__}); player pages skip last season",
-              file=sys.stderr)
+            loaded.add(s)
+            print(f"players season {s}: {n} rows")
+        except (SystemExit, Exception) as e:
+            if s == prev and isinstance(e, SystemExit):
+                raise
+            print(f"warning: season {s} box scores not loaded ({type(e).__name__}: {e}); later runs retry",
+                  file=sys.stderr)
+            break
+    # A past season's stored final ratings depend on its own and the previous season's box scores.
+    for s in sorted({s for p in loaded for s in (p, p + 1)}):
+        if s < season and con.execute("SELECT count(*) FROM rating_fits WHERE season = ?", [s]).fetchall()[0][0]:
+            ratings.save(con, ratings.fit(con, s))
 
     # 3b. Betting lines for the line-fitted ratings: last season once (the starting
     #     point), then this season since the last stored game with a line. Optional:

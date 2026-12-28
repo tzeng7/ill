@@ -8,6 +8,9 @@ no key): https://github.com/sportsdataverse/sportsdataverse-data
 uses, so ratings, backtests and profiles run unchanged on a women's database
 (set NCAAB_DB=data/ncaaw.duckdb).
 
+Player box scores (`load_players`) go to player_lines, for the ratings' starting point only
+(ratings.player_start). ESPN's player ids stay the same when a player changes teams.
+
 Mapping notes:
 - D1 games: both teams have an ESPN conference id in the schedule file.
 - Neutral site: the schedule's flag. In the NCAA tournament the top-16 seeds
@@ -30,6 +33,7 @@ FILES = {
     "team_box": "espn_womens_college_basketball_team_boxscores/team_box_{season}.parquet",
     "schedule": "espn_womens_college_basketball_schedules/wbb_schedule_{season}.parquet",
 }
+PLAYER_BOX = "espn_womens_college_basketball_player_boxscores/player_box_{season}.parquet"
 USER_AGENT = "ncaab-dashboard"
 DB_PATH = Path("data/ncaaw.duckdb")
 
@@ -41,18 +45,51 @@ from . import settings as _settings
 MARGIN_SD = _settings.load("women").margin_sd
 
 
+def _fetch(rel: str, out_dir: Path) -> Path:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / Path(rel).name
+    req = urllib.request.Request(f"{RELEASES}/{rel}", headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        path.write_bytes(r.read())
+    return path
+
+
 def download(season: int, out_dir: Path) -> dict[str, Path]:
     """Download one season's files into out_dir. Returns {kind: path}."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    paths = {}
-    for kind, tmpl in FILES.items():
-        rel = tmpl.format(season=season)
-        path = out_dir / Path(rel).name
-        req = urllib.request.Request(f"{RELEASES}/{rel}", headers={"User-Agent": USER_AGENT})
-        with urllib.request.urlopen(req, timeout=120) as r:
-            path.write_bytes(r.read())
-        paths[kind] = path
-    return paths
+    return {kind: _fetch(tmpl.format(season=season), out_dir) for kind, tmpl in FILES.items()}
+
+
+def download_players(season: int, out_dir: Path) -> Path:
+    return _fetch(PLAYER_BOX.format(season=season), out_dir)
+
+
+def load_players(con: duckdb.DuckDBPyConnection, season: int, box: Path) -> int:
+    """Replace `season` in player_lines with the file's players who got minutes. Returns rows."""
+    con.execute("BEGIN")
+    try:
+        con.execute("DELETE FROM player_lines WHERE season = ?", [season])
+        con.execute(f"""
+            INSERT INTO player_lines BY NAME
+            SELECT game_id, team_id, athlete_id, {season} AS season, timezone('UTC', game_date_time) AS start_date,
+                   athlete_display_name AS name, minutes,
+                   coalesce(points, 0) + 0.4 * coalesce(field_goals_made, 0) - 0.7 * coalesce(field_goals_attempted, 0)
+                     - 0.4 * (coalesce(free_throws_attempted, 0) - coalesce(free_throws_made, 0))
+                     + 0.7 * coalesce(offensive_rebounds, 0) + 0.3 * coalesce(defensive_rebounds, 0)
+                     + coalesce(steals, 0) + 0.7 * coalesce(assists, 0) + 0.7 * coalesce(blocks, 0)
+                     - 0.4 * coalesce(fouls, 0) - coalesce(turnovers, 0) AS game_score
+            FROM read_parquet('{box}')
+            WHERE minutes > 0 AND athlete_id IS NOT NULL AND game_date_time IS NOT NULL
+            QUALIFY row_number() OVER (PARTITION BY game_id, athlete_id ORDER BY minutes DESC) = 1
+        """)
+        con.execute("COMMIT")
+    except Exception:
+        con.execute("ROLLBACK")
+        raise
+    return con.execute("SELECT count(*) FROM player_lines WHERE season = ?", [season]).fetchall()[0][0]
+
+
+def _has(con: duckdb.DuckDBPyConnection, table: str, season: int) -> bool:
+    return con.execute(f"SELECT count(*) FROM {table} WHERE season = ?", [season]).fetchall()[0][0] > 0
 
 
 def load_season(con: duckdb.DuckDBPyConnection, season: int, team_box: Path, schedule: Path) -> int:
@@ -177,7 +214,9 @@ def load_history(con: duckdb.DuckDBPyConnection, first: int, last: int, files_di
     """
     loaded = {}
     for season in range(first, last + 1):
-        if con.execute("SELECT count(*) FROM team_games WHERE season = ?", [season]).fetchall()[0][0]:
+        if not _has(con, "player_lines", season):
+            load_players(con, season, download_players(season, files_dir))
+        if _has(con, "team_games", season):
             continue
         p = download(season, files_dir)
         loaded[season] = load_season(con, season, p["team_box"], p["schedule"])
@@ -185,7 +224,7 @@ def load_history(con: duckdb.DuckDBPyConnection, first: int, last: int, files_di
 
 
 def daily(con: duckdb.DuckDBPyConnection, season: int, files_dir: Path) -> dict:
-    """Download and load this season (and last season once), then refit ratings.
+    """Download and load this season (and the past ones the ratings start from, once), then refit.
 
     The files are rebuilt upstream about once a day, so this replaces the whole
     season each run. Costs no API calls.
@@ -193,9 +232,20 @@ def daily(con: duckdb.DuckDBPyConnection, season: int, files_dir: Path) -> dict:
     from . import ratings
     out = {}
     prev = season - 1
-    if con.execute("SELECT count(*) FROM team_games WHERE season = ?", [prev]).fetchone()[0] == 0:
-        p = download(prev, files_dir)
-        out["prev_rows"] = load_season(con, prev, p["team_box"], p["schedule"])
+    for s in range(season - ratings.ROSTER_YEARS, season):      # oldest first: load_season looks back for conferences
+        if not _has(con, "team_games", s):
+            p = download(s, files_dir)
+            rows = load_season(con, s, p["team_box"], p["schedule"])
+            if s == prev:
+                out["prev_rows"] = rows
+    if ratings.ROSTER_CREDIT:
+        try:
+            for s in range(season - ratings.ROSTER_YEARS, season):
+                if not _has(con, "player_lines", s):
+                    load_players(con, s, download_players(s, files_dir))
+            out["player_rows"] = load_players(con, season, download_players(season, files_dir))
+        except OSError as e:        # ratings still run, from the player rows already stored
+            out["players_failed"] = str(e)
     if con.execute("SELECT count(*) FROM rating_fits WHERE season = ?", [prev]).fetchone()[0] == 0:
         ratings.save(con, ratings.fit(con, prev))
     p = download(season, files_dir)

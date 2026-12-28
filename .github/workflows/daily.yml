@@ -55,7 +55,7 @@ jobs:
       - name: Update games, players, ratings, schedule
         env:
           CBBD_API_KEY: ${{ secrets.CBBD_API_KEY }}
-        run: uv run ncaab daily --history 2022     # past seasons load once (~100 calls), then cost nothing
+        run: uv run ncaab daily --history 2022     # past seasons load once (~200 calls), then cost nothing
 
       # AP poll projection (ESPN polls, no CBBD calls) and the model report card. Both are
       # optional: a failure leaves the site without that page's update.

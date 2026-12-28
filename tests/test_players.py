@@ -115,3 +115,10 @@ def test_missing_shares_counts_absent_rotation_players(con):
     # Absent on Dec 6: Out Two (100 min) and Missed Last (100 min). Bench, Newcomer and
     # Gone Early are under 15 min/g, so their absences don't count.
     assert m.to_dict("records") == [{"game_id": 6, "team_id": 1, "missing": pytest.approx(200 / gm)}]
+
+
+def test_player_listed_under_both_teams_is_stored_once(con):
+    """Seen in the API's 2022 and 2025 seasons: it used to stop the whole load."""
+    a, b = box(1, 1, 1, [(10, "Twice", 12), (11, "Home", 30)]), box(1, 1, 2, [(10, "Twice", 32), (12, "Away", 30)])
+    assert players.store(con, [a.to_dict(), b.to_dict()]) == 3
+    assert con.execute("SELECT team_id, minutes FROM player_games WHERE athlete_id = 10").fetchall() == [(2, 32.0)]

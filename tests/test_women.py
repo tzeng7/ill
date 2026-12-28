@@ -3,7 +3,7 @@
 import duckdb
 import pandas as pd
 
-from ncaab import db, women
+from ncaab import db, settings, women
 
 
 def box(gid, tid, opp, loc, opp_loc, home_away, score, opp_score, fga=60, oreb=10, tov=15, fta=20):
@@ -104,6 +104,87 @@ def test_load_history_skips_stored_seasons(tmp_path, monkeypatch):
         c.unregister("one")
         return 2
     monkeypatch.setattr(women, "load_season", load)
+    players = []
+    monkeypatch.setattr(women, "download_players", lambda s, d: player_file(tmp_path / "p.parquet", [player(s, 1, 5, 30.0)]))
+    real = women.load_players
+    monkeypatch.setattr(women, "load_players", lambda c, s, f: players.append(s) or real(c, s, f))
     assert women.load_history(con, 2022, 2024, tmp_path) == {2022: 2, 2023: 2, 2024: 2}
     assert women.load_history(con, 2022, 2025, tmp_path) == {2025: 2}          # only the new one
-    assert got == [2022, 2023, 2024, 2025]
+    assert got == players == [2022, 2023, 2024, 2025]
+    con.execute("DELETE FROM player_lines WHERE season = 2023")            # a database from before player rows
+    assert women.load_history(con, 2022, 2025, tmp_path) == {} and players[4:] == [2023]
+
+
+def player(gid, tid, aid, minutes, **k):
+    z = dict.fromkeys(["points", "field_goals_made", "field_goals_attempted", "free_throws_made", "free_throws_attempted",
+                       "offensive_rebounds", "defensive_rebounds", "steals", "assists", "blocks", "fouls", "turnovers"], 0.0)
+    return dict(game_id=gid, team_id=tid, athlete_id=aid, athlete_display_name=f"P{aid}", minutes=minutes,
+                game_date_time=pd.Timestamp("2026-01-10 20:00", tz="America/New_York")) | z | k
+
+
+def player_file(path, rows):
+    df = pd.DataFrame(rows)
+    con = duckdb.connect()
+    con.register("df", df)
+    con.execute(f"COPY df TO '{path}' (FORMAT parquet)")
+    return path
+
+
+def test_load_players_scores_games_and_replaces_the_season(tmp_path):
+    con = db.connect(":memory:")
+    f = player_file(tmp_path / "p.parquet", [
+        player(1, 10, 5, 30.0, points=20, field_goals_made=8, field_goals_attempted=15, free_throws_made=3,
+               free_throws_attempted=4, offensive_rebounds=2, defensive_rebounds=5, steals=1, assists=4, blocks=1,
+               fouls=2, turnovers=3),
+        player(1, 10, 6, 0.0), player(1, 10, 7, None),              # did not play
+        player(1, 10, 8, 12.0, assists=None)])                      # a missing stat counts as none
+    assert women.load_players(con, 2026, f) == 2
+    assert women.load_players(con, 2026, f) == 2                    # reload replaces
+    gs, when = con.execute("SELECT game_score, start_date FROM player_lines WHERE athlete_id = 5").fetchone()
+    assert abs(gs - (20 + 3.2 - 10.5 - 0.4 + 1.4 + 1.5 + 1 + 2.8 + 0.7 - 0.8 - 3)) < 1e-9
+    assert str(when) == "2026-01-11 01:00:00"                       # UTC, like team_games
+    assert con.execute("SELECT count(*) FROM player_games").fetchone()[0] == 0      # the site's player pages stay off
+
+
+def daily_setup(monkeypatch, players):
+    from .test_ratings import synthetic_rows
+    settings.activate("women")
+    def load(c, season, tb, sc):
+        c.execute("DELETE FROM team_games WHERE season = ?", [season])
+        c.register("one", synthetic_rows(season=season).assign(game_id=lambda d: d.game_id + season * 100_000))
+        c.execute("INSERT INTO team_games BY NAME SELECT * FROM one")
+        c.unregister("one")
+        return 1
+    monkeypatch.setattr(women, "download", lambda s, d: {"team_box": s, "schedule": s})
+    monkeypatch.setattr(women, "load_season", load)
+    monkeypatch.setattr(women, "load_schedule", lambda c, s, f: 0)
+    monkeypatch.setattr(women, "download_players", players)
+
+
+def test_daily_loads_every_season_the_ratings_start_from(tmp_path, monkeypatch):
+    got = []
+    def players(s, d):
+        got.append(s)
+        return player_file(tmp_path / f"{s}.parquet", [player(s, 1, 5, 30.0, points=9)])
+    try:
+        daily_setup(monkeypatch, players)
+        con = db.connect(":memory:")
+        r = women.daily(con, 2027, tmp_path)
+        assert r["player_rows"] == 1 and r["prev_rows"] == 1 and "players_failed" not in r
+        assert got == [2024, 2025, 2026, 2027]
+        women.daily(con, 2027, tmp_path)
+        assert got == [2024, 2025, 2026, 2027, 2027]                # past seasons once, this one every run
+    finally:
+        settings.activate("men")
+
+
+def test_daily_still_rates_when_the_player_file_fails(tmp_path, monkeypatch):
+    def broken(s, d):
+        raise OSError("HTTP 500")
+    try:
+        daily_setup(monkeypatch, broken)
+        con = db.connect(":memory:")
+        r = women.daily(con, 2027, tmp_path)
+        assert r["players_failed"] == "HTTP 500" and r["games"] > 0
+    finally:
+        settings.activate("men")

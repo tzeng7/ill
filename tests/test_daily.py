@@ -84,3 +84,52 @@ def test_bootstrap_then_incremental(tmp_path, monkeypatch, capsys):
     con.close()
     out = capsys.readouterr().out
     assert "bootstrap season 2026" in out and out.count("ratings through") == 2
+
+
+def test_history_box_scores_load_once_and_resume(tmp_path, monkeypatch, capsys):
+    """--history loads older box scores once; a season cut short continues from where it stopped."""
+    monkeypatch.setenv("NCAAB_DB", str(tmp_path / "h.duckdb"))
+    monkeypatch.setattr(cli, "date", FixedDate)
+    from ncaab import pbp
+    monkeypatch.setattr(pbp, "_get", lambda path: {"events": []})
+    asked = []
+
+    class Source(FakeSource):
+        def __init__(self):
+            super().__init__()
+            old = []
+            for r in self.rows:
+                if r.season == 2026:
+                    d = r.to_dict()
+                    d.update(season=2025, gameId=r.game_id + 500,
+                             startDate=d["startDate"].replace(year=2025) if hasattr(d["startDate"], "replace") and
+                             not isinstance(d["startDate"], str) else d["startDate"].replace("2026-", "2025-"))
+                    old.append(cbbd.GameBoxScoreTeam.from_dict(d))
+            self.rows = old + self.rows
+            for gid, day in ((8001, 2), (8002, 26)):
+                d = test_players.last_season_box(gid, 1).to_dict()
+                d.update(season=2025, startDate=f"2025-01-{day:02d}T00:00:00+00:00")
+                self.boxes.append(cbbd.GameBoxScorePlayers.from_dict(d))
+
+        def get_game_players(self, lo, hi):
+            asked.append(lo.date())
+            return super().get_game_players(lo, hi)
+
+    monkeypatch.setattr(cli, "_source", Source)
+    run = lambda: (asked.clear(), cli.main(["daily", "--season", "2027", "--history", "2025"]))
+    def days():
+        con = db.connect(tmp_path / "h.duckdb")
+        try:
+            return [r[0].day for r in con.execute("SELECT start_date FROM player_games WHERE season = 2025 ORDER BY 1").fetchall()]
+        finally:
+            con.close()
+    run()
+    assert days() == [2, 26] and any(d.year == 2024 for d in asked)
+    run()
+    assert all(d >= date(2026, 11, 1) for d in asked)               # past seasons are not asked for again
+    con = db.connect(tmp_path / "h.duckdb")
+    con.execute("DELETE FROM player_games WHERE season = 2025 AND start_date > '2025-01-10'")
+    con.close()
+    run()
+    assert days() == [2, 26]
+    assert min(d for d in asked) == date(2024, 12, 31)              # two days before the last stored one

@@ -20,5 +20,6 @@ def test_activate_switches_fit_defaults():
     settings.activate("women")
     assert (ratings.EFF_LAMBDA, ratings.HALF_LIFE_DAYS, ratings.PRIOR_REGRESS, matchup.MARGIN_SD) == \
         (w.ridge, w.half_life_days, w.prior_regress, w.margin_sd)
+    assert (ratings.ROSTER_SHARE, ratings.ROSTER_CREDIT, ratings.ROSTER_YEARS) == (w.roster_share, w.roster_credit, w.roster_years)
     settings.activate("men")
-    assert ratings.EFF_LAMBDA == m.ridge and ratings.PRIOR_REGRESS == m.prior_regress
+    assert ratings.EFF_LAMBDA == m.ridge and ratings.PRIOR_REGRESS == m.prior_regress and ratings.ROSTER_CREDIT == m.roster_credit

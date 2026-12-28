@@ -173,6 +173,20 @@ CREATE TABLE IF NOT EXISTS player_games (
 );
 ALTER TABLE player_games ADD COLUMN IF NOT EXISTS game_minutes DOUBLE;   -- 40, or more with overtime
 
+-- Women's player box scores, only what ratings.player_start needs. Kept apart from player_games,
+-- which switches on the player pages and availability notes of the men's site.
+CREATE TABLE IF NOT EXISTS player_lines (
+    game_id     INTEGER NOT NULL,
+    team_id     INTEGER NOT NULL,
+    athlete_id  INTEGER NOT NULL,
+    season      INTEGER NOT NULL,
+    start_date  TIMESTAMP NOT NULL,   -- UTC
+    name        VARCHAR,
+    minutes     DOUBLE NOT NULL,
+    game_score  DOUBLE NOT NULL,      -- Hollinger's game score
+    PRIMARY KEY (game_id, athlete_id)
+);
+
 -- Upcoming games (schedule.py). Replaced from the refresh date onward on each refresh.
 CREATE TABLE IF NOT EXISTS schedule (
     game_id      INTEGER PRIMARY KEY,
