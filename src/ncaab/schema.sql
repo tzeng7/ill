@@ -308,6 +308,9 @@ CREATE TABLE IF NOT EXISTS polls (
     first_place  INTEGER NOT NULL,
     PRIMARY KEY (season, season_type, week, espn_id)
 );
+-- ESPN filed the final poll of April 2026 a second time, as a November week. polls.refresh no
+-- longer stores such copies; this removes the ones stored before.
+DELETE FROM polls WHERE season_type < 3 AND month(poll_date) BETWEEN 4 AND 6;
 
 -- One row per `ncaab report` run: model accuracy and data checks, kept so the
 -- trend shows when something degrades.
@@ -350,7 +353,8 @@ CREATE TABLE IF NOT EXISTS kalshi_markets (
 CREATE TABLE IF NOT EXISTS kalshi_quotes (
     quoted_at  TIMESTAMP NOT NULL,          -- UTC
     ticker     VARCHAR NOT NULL,
-    source     VARCHAR NOT NULL,            -- 'live', or 'replay' (past prices, model rebuilt as of then)
+    source     VARCHAR NOT NULL,            -- 'live', 'ahead' (AP polls 2-4 weeks out, unproven), or
+                                            -- 'replay' (past prices, model rebuilt as of then)
     yes_bid    DOUBLE,
     yes_ask    DOUBLE,
     volume     DOUBLE,
@@ -359,6 +363,8 @@ CREATE TABLE IF NOT EXISTS kalshi_quotes (
     model_hi   DOUBLE,
     PRIMARY KEY (quoted_at, ticker, source)
 );
+ALTER TABLE kalshi_quotes ADD COLUMN IF NOT EXISTS last_trade_at TIMESTAMP;   -- UTC, the newest trade before quoted_at;
+ALTER TABLE kalshi_quotes ADD COLUMN IF NOT EXISTS last_price DOUBLE;         -- its Yes price. NULL: never traded, or not looked up
 
 -- The model version (futures.REPLAY_VERSION) behind the stored replay rows. At most one row.
 CREATE TABLE IF NOT EXISTS kalshi_replay (

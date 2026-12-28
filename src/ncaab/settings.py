@@ -10,6 +10,8 @@ propose a change as a one-file pull request. Each value is chosen by backtest:
   last season, instead of the team's own (0 = off)
 - roster_credit: above 0, that share also credits each player for his own production, and looks back
   up to roster_years seasons for one he played (ratings.player_start; needs player_lines: women only)
+- poll_early: whether the AP poll model lets results count more early in the season and levels off a
+  week's big wins (pollproj.EARLY)
 - margin_sd: win probability = Phi(predicted margin / margin_sd)
 
 `ratings` reads the men's values at import. `activate("women")` switches the
@@ -34,6 +36,7 @@ class Settings:
     prior_regress: float
     margin_sd: float
     roster_share: float = 0.0
+    poll_early: bool = False
     roster_credit: float = 0.0
     roster_years: int = 1
 
@@ -50,7 +53,7 @@ def save(league: str, s: Settings, path: Path = PATH) -> None:
 
 def activate(league: str) -> Settings:
     """Use `league`'s settings as the defaults for every fit in this process."""
-    from . import matchup, ratings
+    from . import matchup, pollproj, ratings
     s = load(league)
     ratings.EFF_LAMBDA = s.ridge
     ratings.HALF_LIFE_DAYS = s.half_life_days
@@ -59,4 +62,5 @@ def activate(league: str) -> Settings:
     ratings.ROSTER_CREDIT = s.roster_credit
     ratings.ROSTER_YEARS = s.roster_years
     matchup.MARGIN_SD = s.margin_sd
+    pollproj.EARLY = s.poll_early
     return s

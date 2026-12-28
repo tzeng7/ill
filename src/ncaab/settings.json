@@ -4,7 +4,8 @@
     "half_life_days": 0,
     "prior_regress": 0.9,
     "margin_sd": 11.4,
-    "roster_share": 0.75
+    "roster_share": 0.75,
+    "poll_early": true
   },
   "women": {
     "ridge": 200.0,
@@ -12,6 +13,7 @@
     "prior_regress": 1.0,
     "margin_sd": 11.8,
     "roster_share": 1.0,
+    "poll_early": false,
     "roster_credit": 5.0,
     "roster_years": 3
   }

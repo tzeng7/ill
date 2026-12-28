@@ -17,6 +17,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 
 import duckdb
@@ -27,6 +28,7 @@ from . import odds
 BASE = "https://api.elections.kalshi.com/trade-api/v2"
 TIMEOUT_S = 20
 BATCH = 50                  # tickers per price-history request
+TRADE_LOOKUPS = 3           # last-trade requests at a time
 FEE_RATE = 0.07             # taker fee per contract = 0.07 * price * (1 - price)
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 POLL_SERIES = {"top": "KXNCAAMBTOPAPRANK", "rank": "KXNCAAMBAPRANK"}
@@ -125,9 +127,14 @@ def rows(event: dict, markets: list[dict], ids: dict[str, int], season: int) -> 
     return pd.DataFrame(out)
 
 
-def fetch_polls(season: int, day: date, ids: dict[str, int], get=None) -> pd.DataFrame:
-    """Contracts on the AP poll released on `day`."""
-    ev = [e for s in POLL_SERIES.values() for e in poll_events(_events(s, get), day)]
+def list_polls(get=None) -> list[dict]:
+    """Every AP poll event Kalshi has, for any date."""
+    return [e for s in POLL_SERIES.values() for e in _events(s, get)]
+
+
+def fetch_polls(season: int, day: date, ids: dict[str, int], get=None, listed: list[dict] | None = None) -> pd.DataFrame:
+    """Contracts on the AP poll released on `day`. listed: list_polls(), to look up several days with one listing."""
+    ev = poll_events(list_polls(get) if listed is None else listed, day)
     return _concat([rows(e, _markets(e["event_ticker"], get), ids, season) for e in ev])
 
 
@@ -172,11 +179,38 @@ def prices_at(tickers: list[str], when: datetime, get=None, historical: bool = F
     return out
 
 
+def add_last_trades(con: duckdb.DuckDBPyConnection, d: pd.DataFrame, get=None) -> pd.DataFrame:
+    """d with last_trade_at (naive UTC) and last_price (of Yes), for contracts that ever traded.
+
+    Kalshi answers one contract at a time, so a contract whose volume has not changed since it was
+    last stored keeps the stored trade. A lookup that fails leaves the contract without one."""
+    old = {t: (v, at, p) for t, v, at, p in con.execute("""
+        SELECT ticker, arg_max(volume, quoted_at), max(last_trade_at), arg_max(last_price, quoted_at)
+        FROM kalshi_quotes WHERE last_trade_at IS NOT NULL GROUP BY 1""").fetchall()}
+
+    def newest(x):
+        t, volume = x
+        if not volume > 0:
+            return None, None
+        if t in old and old[t][0] == volume:
+            return old[t][1:]
+        try:
+            got = next((x for root in ("markets", "historical")                  # trades older than about two months move
+                        if (x := _fetch(f"/{root}/trades?ticker={t}&limit=1", get).get("trades"))), [])
+            return (pd.Timestamp(got[0]["created_time"]).tz_convert(None), _money(got[0], "yes_price")) if got else (None, None)
+        except Exception:
+            return None, None
+    with ThreadPoolExecutor(TRADE_LOOKUPS) as pool:
+        got = list(pool.map(newest, zip(d["ticker"], d["volume"])))
+    return d.assign(last_trade_at=pd.to_datetime([g[0] for g in got]), last_price=[float("nan") if g[1] is None else g[1] for g in got])
+
+
 # --- Storage -----------------------------------------------------------------
 
 MARKET_COLS = ["ticker", "event_ticker", "season", "kind", "n", "conference", "target_date",
                "team_name", "team_id", "settle_value"]
-QUOTE_COLS = ["quoted_at", "ticker", "source", "yes_bid", "yes_ask", "volume", "model_p", "model_lo", "model_hi"]
+QUOTE_COLS = ["quoted_at", "ticker", "source", "yes_bid", "yes_ask", "volume", "model_p", "model_lo", "model_hi",
+              "last_trade_at", "last_price"]
 
 
 def save(con: duckdb.DuckDBPyConnection, df: pd.DataFrame, when: datetime, source: str) -> int:
@@ -184,6 +218,8 @@ def save(con: duckdb.DuckDBPyConnection, df: pd.DataFrame, when: datetime, sourc
     d = df[df["model_p"].notna()].assign(quoted_at=when, source=source)
     if d.empty:
         return 0
+    for col, none in (("last_trade_at", pd.NaT), ("last_price", float("nan"))):        # old prices have neither
+        d[col] = d[col] if col in d else none
     for col in ("n", "team_id"):
         d[col] = d[col].astype("Int64")
     con.register("new_k", d)

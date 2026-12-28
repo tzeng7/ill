@@ -353,6 +353,23 @@ def fit(con: duckdb.DuckDBPyConnection, season: int, as_of: date | None = None,
                int(df["game_id"].nunique()), prior_regress if o_p is not None else 0.0)
 
 
+def before_games(con: duckdb.DuckDBPyConnection, season: int, prior: pd.DataFrame | None = None) -> Fit:
+    """Ratings for a season with no games yet: last season's, pulled toward average as fit() does.
+    Teams come from the season's team list. Raises ValueError without last season's games."""
+    prior = preseason_prior(con, season) if prior is None else prior
+    t = con.execute("SELECT team_id, school AS team, conference FROM teams WHERE season = ?", [season]).df()
+    if prior is None or t.empty:
+        raise ValueError(f"no D1 games stored for season {season} or the one before")
+    last = fit(con, season - 1, prior_regress=0.0, half_life_days=0)
+    p = prior.reindex(t["team_id"]).fillna(0.0) * PRIOR_REGRESS
+    r = t.assign(adj_o=last.avg_eff + p["o"].to_numpy(), adj_d=last.avg_eff + p["d"].to_numpy(),
+                 adj_t=last.avg_tempo + p["t"].to_numpy(), games=0)
+    r["adj_em"] = r["adj_o"] - r["adj_d"]
+    r = r.sort_values("adj_em", ascending=False).reset_index(drop=True)
+    r["rank"] = np.arange(1, len(r) + 1)
+    return Fit(season, None, r, last.avg_eff, last.avg_tempo, last.hca, EFF_LAMBDA, HALF_LIFE_DAYS, 0, PRIOR_REGRESS)
+
+
 def save(con: duckdb.DuckDBPyConnection, f: Fit) -> None:
     con.register("new_ratings", f.ratings)
     try:

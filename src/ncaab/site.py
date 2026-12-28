@@ -242,8 +242,8 @@ def bracket_page(con: duckdb.DuckDBPyConnection, season: int, as_of: date,
 
 def polls_page(con: duckdb.DuckDBPyConnection, season: int, as_of: date) -> dict | None:
     """The latest stored AP poll projection (`ncaab polls`), with past projections scored."""
-    from . import report
-    w = con.execute("SELECT max(for_week_after) FROM poll_projections WHERE season = ?", [season]).fetchone()[0]
+    from . import pollproj, report
+    w = con.execute("SELECT max(for_week_after) FROM poll_projections WHERE season = ?", [season]).fetchall()[0][0]
     if w is None:
         return None
     p = con.execute("""
@@ -260,7 +260,10 @@ def polls_page(con: duckdb.DuckDBPyConnection, season: int, as_of: date) -> dict
               "p25": round(float(r.p_top25), 3), "p10": round(float(r.p_top10), 3), "p1": round(float(r.p_1), 3)}
              for r in p.itertuples() if isinstance(r.team, str)]
     teams.sort(key=lambda t: (t["med"], -t["p25"]))
+    due = pollproj.next_poll(con, season, poll[0]) if poll else None
+    last = con.execute("SELECT max(poll_date) FROM polls WHERE season = ?", [season]).fetchall()[0][0]
     return {"season": season, "week": int(w), "poll_date": None if not poll else poll[0].date(),
+            "due": due and due.date(), "over": bool(last and last.date() >= pollproj.last_poll(season).date()),
             "made_at": p["made_at"].max().isoformat(timespec="minutes") if len(p) else None,
             "teams": teams, "scored": report.poll_scores(con, season)}
 

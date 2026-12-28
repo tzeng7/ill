@@ -45,6 +45,7 @@ section { padding: 18px 0 22px; border-top: 1px solid var(--grid); }
 @media (max-width: 820px) { .grid2 { grid-template-columns: 1fr; } .top { gap: 12px; padding: 10px 14px; } main { padding: 14px; } }
 
 .filters { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+.filters select { max-width: 100%; }
 select, input[type=search] { font: inherit; padding: 6px 10px; border: 1px solid var(--axis); border-radius: 6px;
        background: var(--surface); color: var(--ink); }
 label.chk { display: inline-flex; gap: 6px; align-items: center; color: var(--ink-2); }
@@ -135,10 +136,11 @@ table.bracket td { color: var(--ink-2); }
   table.futures:not(.all) :is(th, td):is(:nth-child(3), :nth-child(4)), table.futures.all :is(th, td):is(:nth-child(4), :nth-child(5)),
   table.bracket :is(th, td):is(:nth-child(3), :nth-child(4)) { display: none; }
 }
+.last-small { display: none; color: var(--ink-2); font-size: 11px; }          /* phones: replaces the last-trade column */
 table.futures tr.has-why td { border-bottom: 0; }
 table.futures tr.why td { text-align: left; white-space: normal; color: var(--ink-2); font-size: 13px; line-height: 1.5; padding-top: 0; padding-bottom: 12px; }
 /* Phones: long team and market names wrap, so the value stays on screen. */
-@media (max-width: 600px) { table.futures td.l, table.futures th { white-space: normal; } table.futures :is(th, td) { padding: 6px 5px; } table.futures.all { font-size: 13px; } table.futures.all td:nth-child(6) { white-space: normal; } }
+@media (max-width: 600px) { table.futures td.l, table.futures th { white-space: normal; } table.futures :is(th, td) { padding: 6px 5px; } table.futures.all { font-size: 13px; } table.futures td:nth-last-child(2) { white-space: normal; } table.futures .last { display: none; } table.futures .last-small { display: block; } }
 /* Phones: the nav gets its own full-width row and scrolls sideways if it still doesn't fit. */
 @media (max-width: 600px) {
   .top { flex-wrap: wrap; row-gap: 4px; }

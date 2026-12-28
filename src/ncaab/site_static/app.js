@@ -694,13 +694,14 @@ async function renderPolls() {
     app.replaceChildren(h("h1", null, "AP poll"), h("p", { class: "muted" }, "No projection yet. It appears once this season's first AP poll is out."));
     return;
   }
-  const due = P.poll_date ? new Date(new Date(P.poll_date + "T12:00:00Z").getTime() + 7 * 864e5)
+  const due = P.due ? new Date(P.due + "T12:00:00Z")
     .toLocaleDateString([], { month: "short", day: "numeric" }) : "next week";
   const p = (x) => x >= 0.995 ? ">99%" : x < 0.005 ? "–" : x < 0.01 ? "<1%" : pct(x);
   const range = (t) => t.lo === t.hi ? `${t.lo}` : `${t.lo}–${t.hi > 40 ? "40+" : t.hi}`;
   const rows = P.teams.filter((t) => t.p25 >= 0.01 || t.ap);
   app.replaceChildren(
-    h("h1", null, `AP poll: projection for ${due}`),
+    h("h1", null, P.over ? `AP poll: last projection of the season, for ${due}` : `AP poll: projection for ${due}`),
+    P.over ? h("p", null, "The weekly polls are over. The final poll, after the NCAA tournament, is not projected.") : "",
     h("p", { class: "sub" }, `Where each team should land in the next AP Top 25, starting from the week ${P.week} poll. ` +
       "Each game before the poll is simulated from this site's win probabilities; games already played count as played. " +
       "How voters react to wins, losses, upsets, and margins is learned from past seasons' polls. " +
@@ -824,10 +825,10 @@ const chance = (p) => p > 0 && p < 0.01 ? "<1%" : p < 1 && p > 0.99 ? ">99%" : p
 const money = (x) => (x < 0 ? "−" : "") + "$" + Math.abs(x).toFixed(2);
 
 function futuresRecord(E) {
-  const names = [["live", "Live"], ["replay", "Replay"]].filter(([k]) => E[k]);
+  const names = [["live", "Live"], ["ahead", "Later polls"], ["replay", "Replay"], ["replay_ahead", "Later polls, replay"]].filter(([k]) => E[k]);
   if (!names.length) return h("p", null, "No contract has been scored yet.");
   const se = (a) => a.gap_se == null || Math.abs(a.gap) < 2 * a.gap_se ? "No clear difference" : a.gap < 0 ? "Ours" : "Kalshi";
-  const rows = names.flatMap(([k, name]) => [["All", { accuracy: E[k].all, bets: E[k].bets }], ...Object.entries(E[k].by_kind)]
+  const rows = names.flatMap(([k, name]) => [["All", { accuracy: E[k].all, bets: E[k].bets }], ...(k.endsWith("ahead") ? [] : Object.entries(E[k].by_kind))]
     .map(([kind, x]) => { const a = x.accuracy, b = x.bets; return h("tr", null,
       h("td", { class: "l" }, `${name}: ${kind === "All" ? "all" : kind}`),
       h("td", null, a ? a.contracts : 0), h("td", null, a ? a.brier.toFixed(3) : "–"),
@@ -849,15 +850,26 @@ function futuresVerdict(E) {
     (n >= 100 && got > 2 * sd ? "That is more than luck usually explains." : "That does not show the model can beat Kalshi's prices, so treat every value below as unproven.");
 }
 
+const pollDay = (m) => new Date(m.date + "T12:00Z").toLocaleDateString([], { month: "short", day: "numeric" });
+
+// How long before our prices the contract last traded. Old or none: the price is only an offer.
+function lastTrade(t) {
+  if (!t.traded) return "Never";
+  if (!t.last_at) return "–";
+  const at = new Date(t.last_at), hrs = Math.max(0, (new Date(FUTURES.quoted_at) - at) / 36e5);
+  const ago = hrs < 1 ? "under 1h" : hrs < 48 ? `${Math.round(hrs)}h` : `${Math.round(hrs / 24)}d`;
+  return h("span", { title: at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) }, `${cents(t.last_price)}, ${ago} before`);
+}
+
 function futuresTable(rows, withMarket) {
-  const head = ["Team", ...(withMarket ? ["Market"] : []), "Our chance", "Range", "Yes bid / ask", "Better side", "Value"];
+  const head = ["Team", ...(withMarket ? ["Market"] : []), "Our chance", "Range", "Yes bid / ask", "Last Yes trade", "Better side", "Value"];
   return h("div", { class: "scroll" }, h("table", { class: "futures" + (withMarket ? " all" : "") },
-    h("thead", null, h("tr", null, head.map((c, i) => h("th", { class: i === 0 || (withMarket && i === 1) ? "l" : "", scope: "col" }, c)))),
+    h("thead", null, h("tr", null, head.map((c, i) => h("th", { class: i === 0 || (withMarket && i === 1) ? "l" : c === "Last Yes trade" ? "last" : "", scope: "col" }, c)))),
     h("tbody", null, rows.flatMap(({ t, m }) => [h("tr", { class: withMarket && t.why ? "has-why" : "" }, h("td", { class: "l" }, teamLink(t.id, t.team)),
-      withMarket ? h("td", { class: "l" }, m.label) : "", h("td", null, h("b", null, chance(t.p))),
+      withMarket ? h("td", { class: "l" }, m.ahead ? `${m.label}, ${pollDay(m)}` : m.label) : "", h("td", null, h("b", null, chance(t.p))),
       h("td", { class: "muted" }, chance(t.lo) === chance(t.hi) ? chance(t.lo) : `${chance(t.lo)}–${chance(t.hi)}`),
-      h("td", null, `${cents(t.bid)} / ${cents(t.ask)}`),
-      h("td", null, t.edge > 0 ? `${t.side} at ${cents(t.price)}` : "–"),
+      h("td", null, `${cents(t.bid)} / ${cents(t.ask)}`), h("td", { class: "muted last" }, lastTrade(t)),
+      h("td", null, t.edge > 0 ? `${t.side} at ${cents(t.price)}` : "–", h("span", { class: "last-small" }, "Last Yes: ", lastTrade(t))),
       h("td", { class: t.value ? "up" : "muted" }, t.edge == null ? "–" : t.value ? h("b", null, signed(t.edge * 100, 1) + "¢") : signed(t.edge * 100, 1) + "¢")),
       ...(withMarket && t.why ? [h("tr", { class: "why" }, h("td", { colspan: head.length }, t.why))] : [])]))));
 }
@@ -868,17 +880,17 @@ async function renderFutures() {
     app.replaceChildren(h("h1", null, "Kalshi futures"), h("p", { class: "muted" }, "No prices stored yet. They appear after the next update."));
     return;
   }
-  const F = FUTURES, M = F.markets, best = M.flatMap((m) => m.teams.filter((t) => t.value).map((t) => ({ t, m })))
-    .sort((a, b) => b.t.edge - a.t.edge);
+  const F = FUTURES, M = F.markets, values = (list) => list.flatMap((m) => m.teams.filter((t) => t.value).map((t) => ({ t, m })))
+    .sort((a, b) => b.t.edge - a.t.edge), best = values(M.filter((m) => !m.ahead)), far = M.filter((m) => m.ahead), farBest = values(far);
   const box = h("div");
   const show = (key) => { const m = M.find((x) => x.key === key); box.replaceChildren(futuresTable(m.teams.map((t) => ({ t, m })), false)); };
   const pick = h("select", { "aria-label": "Market", onchange: (e) => show(e.target.value) },
-    M.map((m) => h("option", { value: m.key }, m.label + (m.date ? `, ${new Date(m.date + "T12:00Z").toLocaleDateString([], { month: "short", day: "numeric" })} poll` : ""))));
+    M.map((m) => h("option", { value: m.key }, m.label + (m.date ? `, ${pollDay(m)} poll` : "") + (m.ahead ? " (unproven)" : ""))));
   const when = F.quoted_at && new Date(F.quoted_at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   app.replaceChildren(h("h1", null, "Kalshi futures"),
-    h("p", { class: "sub" }, "Our chance next to Kalshi's price. " + (when ? `Prices from ${when}; check the current price before relying on a value.` : "No open prices stored.")),
+    h("p", { class: "sub" }, "Our chance next to Kalshi's price. " + (when ? `Prices from ${when}; check the current price before relying on a value. Last trade: the Yes price someone last paid, and how long before our prices that was. If it is old or never, the bid and ask are only offers.` : "No open prices stored.")),
     h("section", null, h("h2", null, "How it has done"), h("p", { class: "sub" }, futuresVerdict(F.evals)), futuresRecord(F.evals),
-      F.evals.replay ? h("p", { class: "muted small" }, "Replay rows are rebuilt with the current model, which was changed on Dec 25, 2026 after seeing these prices. They are not a fair test; the live rows are.") : "",
+      F.evals.replay ? h("p", { class: "muted small" }, "Replay rows are rebuilt with the current model, which was changed on Dec 25, 2026 after seeing prices for the next poll. They are not a fair test; the live rows are.") : "",
       h("details", null, h("summary", null, "How this is scored"), h("p", { class: "muted small" },
         "Live rows use prices and chances saved before the result. Replay rows use past Kalshi prices, with our model rebuilt from data before each price. " +
         "A miss is the average squared gap between the chance and the result (Brier score; lower is better). " +
@@ -886,9 +898,12 @@ async function renderFutures() {
     M.length ? h("section", null, h("h2", null, "Largest values"),
       h("p", { class: "sub" }, `Expected profit per $1 contract after Kalshi's fee, if our chance is right. Listed when it is at least ${cents(F.min_edge)} and stays above zero across our whole range. Doubt the largest ones most: check for news our model does not see, such as an injury. Values in one market often win or lose together. Past counts look only at rank, results and whether a team beat a ranked one; our chance also uses votes and how strong each opponent was, so the two can differ.`),
       best.length ? futuresTable(best.slice(0, 15), true) : h("p", null, "No contract qualifies at these prices.")) : "",
+    far.length ? h("section", { class: "later-polls" }, h("h2", null, "AP polls 2 to 4 weeks out (unproven)"),
+      h("p", { class: "sub" }, "New on Dec 25, 2026. In five past seasons these chances were closer than going by current rank alone. Against Kalshi's past prices for six polls this season, nearly all for exact-rank contracts, they were about even. Top 5 and top 10 contracts this far out had no prices to test until mid-December, so they have not been shown to beat the market. Few of these contracts trade, so a price may be old or hard to get. Listed when both of our methods find value. The final poll in April is not priced."),
+      farBest.length ? futuresTable(farBest.slice(0, 15), true) : h("p", null, "No contract qualifies at these prices.")) : "",
     M.length ? h("section", null, h("h2", null, "All markets"), h("div", { class: "filters" }, pick), box,
       h("p", { class: "muted small" }, "Range, conferences: the lowest and highest chance when team strength comes from our stats ratings, betting-line ratings, both, or CollegeBasketballData's ratings. " +
-        "Range, AP poll: where 90% of our chances fall when the model is refit 40 times on reshuffled past polls. It does not cover news or voters acting in a new way. A dash means neither side has value.")) : "");
+        "Range, next AP poll: where 90% of our chances fall when the model is refit 40 times on reshuffled past polls. It does not cover news or voters acting in a new way. Range, later polls: our two methods. A dash means neither side has value.")) : "");
   if (M.length) show(M[0].key);
 }
 

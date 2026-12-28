@@ -709,7 +709,7 @@ def refresh_polls(con, league: str, season: int, first: int = POLL_HISTORY_FROM)
     from ncaab import polls
     names = None
     for s in range(first, season + 1):
-        have = con.execute("SELECT count(*) FROM polls WHERE season = ?", [s]).fetchone()[0]
+        have = con.execute("SELECT count(*) FROM polls WHERE season = ?", [s]).fetchall()[0][0]
         if have and s < season:
             continue
         if names is None and league == "men":
@@ -740,7 +740,9 @@ def cmd_polls(args) -> None:
             return
         proj = pollproj.project(con, season, st.margin_sd, n=args.sims)
         if proj is None:
-            print(f"no {league} AP poll stored for season {season}")
+            have = con.execute("SELECT count(*) FROM polls WHERE season = ?", [season]).fetchall()[0][0]
+            print(f"{league}: the weekly AP polls of {season} are over; the final poll is not projected" if have else
+                  f"no {league} AP poll stored for season {season}")
             return
         report.save_projection(con, season, proj)
         sim = proj["sim"]
@@ -757,7 +759,7 @@ def cmd_polls(args) -> None:
 
 def cmd_futures(args) -> None:
     """Kalshi futures: fetch prices, price them with our model, store both, and score past ones."""
-    from ncaab import futures, matchup
+    from ncaab import futures, matchup, pollahead
     con, league, st = _league_db(args)
     season, now = args.season, datetime.now(timezone.utc).replace(tzinfo=None)
     try:
@@ -769,6 +771,9 @@ def cmd_futures(args) -> None:
             print(futures.summarize_confs(futures.backtest_confs(con, past)).round(3).to_string())
             print("\nAP poll log loss per poll, each season held out, before ('pre') and after ('post') the games:")
             print(futures.summarize_polls(futures.poll_backtest(con, past, st.margin_sd)).round(3).to_string())
+            print("\nAP polls 2 to 4 weeks out, each season held out: log loss per poll, from the day a poll comes out "
+                  "('start') and once that week's games are over ('end'):")
+            print(pollahead.summarize(pollahead.backtest(con, past, st.margin_sd)).round(2).to_string())
             return
         if args.replay:
             for s in (season - 1, season):
@@ -781,13 +786,14 @@ def cmd_futures(args) -> None:
             # The outside rating behind the range, at most once a day (1 call). Optional.
             try:
                 if not con.execute("SELECT count(*) FROM api_ratings WHERE season = ? AND fetched_at > ?",
-                                   [season, now - timedelta(hours=20)]).fetchone()[0]:
+                                   [season, now - timedelta(hours=20)]).fetchall()[0][0]:
                     _check_budget(con, 1, args.force)
                     ingest.ingest_api_ratings(_source(), con, season)
             except (SystemExit, Exception) as e:
                 print(f"warning: outside ratings not updated ({e}); the range leaves them out", file=sys.stderr)
             r = futures.update(con, season, st.margin_sd, matchup.latest_as_of(con, season), now)
-            print(f"{r['stored']} open contracts priced, {r['settled']} settled since last time")
+            print(f"{r['stored']} open contracts priced, {r['later']} more on AP polls 2 to 4 weeks out (unproven), "
+                  f"{r['settled']} settled since last time")
             for e in r["errors"]:
                 print(f"warning: {e}", file=sys.stderr)
             if r["unmatched"]:

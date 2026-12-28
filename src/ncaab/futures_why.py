@@ -198,6 +198,22 @@ def poll_reason(w: Week, team: int, kind: str, n: int, side: str) -> str:
     return " ".join(out + [h] if h else out)
 
 
+def later_reason(w: Week, team: int, ahead: int, side: str, lo: float, hi: float) -> str:
+    """A poll 2 to 4 weeks out: where the team stands now, and how far apart our two methods are."""
+    t = w.table
+    r, pts = (int(t.loc[team, "rank"]), int(t.loc[team, "points"])) if team in t.index else (0, 0)
+    out = [f"Unproven. Ranked No. {r} now." if r else f"Unproven. Unranked now, with {pts} points in the last poll." if pts else
+           "Unproven. Got no votes in the last poll."]
+    if w.games.get(team):
+        out.append(f"Since then it {_join(w.games[team])}.")
+    a, b = (lo, hi) if side == "Yes" else (1 - hi, 1 - lo)
+    fmt = lambda p: "under 1%" if p < 0.005 else "over 99%" if p > 0.995 else f"{p:.0%}"
+    more = {1: "One more poll comes", 2: "Two more polls come", 3: "Three more polls come"}[ahead - 1]
+    out.append(f"{more} out before this one. " + (f"Both of our methods put {side} at {fmt(a)}." if fmt(a) == fmt(b) else
+               f"Our two methods put {side} at {fmt(a)} and {fmt(b)}."))
+    return " ".join(out)
+
+
 # --- Conference races -----------------------------------------------------------------
 
 def conf_reason(st, games: pd.DataFrame, team: int, kind: str, side: str, lo: float, hi: float, price: float) -> str:

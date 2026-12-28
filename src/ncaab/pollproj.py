@@ -7,7 +7,8 @@ team that does not lose nearly always keeps its place, however few points it has
 
     share_next = b0 + b1*share + b2*rating + b3*(share>0) + b4*wins + b5*losses
                + b6*upset_wins + b7*bad_losses + b8*surprise + b9*losses*share
-               + b10*(no loss) + b11*beat_votes + b12*(lost)*rating + noise
+               + b10*(no loss) + b11*beat_votes + b12*(lost)*rating
+               + early*(b13 + b14*losses + b15*beat_votes) + noise
 
 - upset_wins: sum over wins of (1 - our pre-game win chance), times room; beating a better
   team counts more
@@ -18,10 +19,15 @@ team that does not lose nearly always keeps its place, however few points it has
 - room: 1 - this poll's share. No. 1 already has nearly every vote, so a big win cannot
   lift it; without this, No. 1 to 3 were projected worse than before
 - rating: our adj_em before the week, in units of 10 points
+- early: 1 at the season's start, fading as exp(-weeks / EARLY_WEEKS). In November voters know
+  little about a team, and one result moves it much further than the same result in February
+- both leagues share this model, but the early terms and the next point are for men only (EARLY)
+- upset_wins, beat_votes and surprise level off (WIN_CAP, SURPRISE_CAP): three big wins in one week
+  do not move a team three times as far as one
 - noise: a miss drawn from the real ones of similar teams in past polls (rank group, or
-  votes when unranked, and whether the team lost, had a quiet week, or won something
-  that mattered). Real misses are mostly small with a few big ones, which a normal curve
-  gets wrong.
+  votes when unranked, whether the team lost, had a quiet week, or won something
+  that mattered, and whether it is early in the season). Real misses are mostly small
+  with a few big ones, which a normal curve gets wrong.
 
 Voters also rank by hand, not by points: ranked teams that did not lose mostly keep their
 order. So in HOLD of the simulated polls those teams keep it: the simulated shares stay as
@@ -51,7 +57,12 @@ import pandas as pd
 from . import ratings
 
 FEATURES = ["share", "rating", "in_poll", "wins", "losses", "upset_wins", "bad_losses", "surprise",
-            "loss_x_share", "no_loss", "beat_votes", "loss_x_rating"]
+            "loss_x_share", "no_loss", "beat_votes", "loss_x_rating", "early", "early_losses", "early_beat_votes"]
+EARLY = True                          # the early terms and the caps below. Set per league (settings.poll_early): they
+                                      # made held-out men's polls clearly better; the women's gain was within noise
+EARLY_WEEKS = 6                       # 3 to 10 score about the same on held-out seasons
+WIN_CAP, SURPRISE_CAP = 1.0, 3.0      # a week's upset_wins and beat_votes, and surprise, level off here;
+                                      # WIN_CAP 0.7 to 1.5 scores about the same
 TOP_RATED = 60
 N_SIMS = 4000
 
@@ -75,7 +86,66 @@ def poll_pairs(con: duckdb.DuckDBPyConnection, season: int) -> list[tuple]:
     return [(a, b) for a, b in zip(w, w[1:])]
 
 
+def last_poll(season: int) -> datetime:
+    """The last poll before the NCAA tournament, dated as ESPN does: the Monday after Selection
+    Sunday, which falls on March 11-17."""
+    d = datetime(season, 3, 12, 8)
+    return d + timedelta(days=(7 - d.weekday()) % 7)
+
+
+def next_poll(con: duckdb.DuckDBPyConnection, season: int, day: datetime) -> datetime | None:
+    """When the poll after the one of `day` comes out. Weekly, with two exceptions: the preseason poll
+    stands until the first Monday at least 6 days after the season's first game, and no weekly poll
+    follows the last one before the NCAA tournament (None: the final poll is not projected, because
+    voters then follow the tournament, not one week's results)."""
+    if day.date() >= last_poll(season).date():
+        return None
+    first = con.execute("""SELECT min(d) FROM (SELECT min(start_date) AS d FROM team_games WHERE season = $s
+                           UNION ALL SELECT min(start_date) FROM schedule WHERE season = $s)""", {"s": season}).fetchall()[0][0]
+    first = first or datetime(season - 1, 11, 3)
+    if day < first and day.month >= 9:
+        d = datetime.combine(first.date() + timedelta(days=6), datetime.min.time()) + timedelta(hours=8)
+        return d + timedelta(days=(7 - d.weekday()) % 7)
+    return day + timedelta(days=7)
+
+
+def ratings_at(con: duckdb.DuckDBPyConnection, season: int, as_of: date, prior=None) -> ratings.Fit:
+    """Ratings as of a day. Until nearly every team has played, last season's ratings stand in."""
+    try:
+        f = ratings.fit(con, season, as_of=as_of, prior=prior)
+    except ValueError:
+        return ratings.before_games(con, season, prior)
+    # Only Division I teams have a conference: the women's list adds about 250 lower-division teams, never rated.
+    d1 = con.execute("SELECT count(conference) FROM teams WHERE season = ?", [season]).fetchall()[0][0]
+    if len(f.ratings) < 0.9 * d1:
+        try:
+            return ratings.before_games(con, season, prior)
+        except ValueError:                               # no last season stored
+            pass
+    return f
+
+
 # --- Games and features ---------------------------------------------------------
+
+def early_weight(season: int, day: date) -> float:
+    """How early in the season a poll is: 1 until November 8, then fading. 0 all season when EARLY is off."""
+    if not EARLY:
+        return 0.0
+    weeks = (pd.Timestamp(day) - pd.Timestamp(season - 1, 11, 8)) / pd.Timedelta(days=7)
+    return float(np.exp(-max(weeks, 0.0) / EARLY_WEEKS))
+
+
+def columns(share, rating, wins, losses, upset, bad, surprise, votes, early) -> np.ndarray:
+    """The columns FEATURES from a week's sums per team. upset, votes: before the room factor.
+    pollahead builds its polls with this too."""
+    room = 1 - share
+    level = lambda x, cap: cap * np.tanh(x / cap) if EARLY else x
+    beat = level(votes * room, WIN_CAP)
+    early = np.broadcast_to(early, np.shape(share))
+    return np.c_[share, rating, share > 0, wins, losses, level(upset * room, WIN_CAP), bad,
+                 level(surprise, SURPRISE_CAP), losses * share, losses == 0, beat, (losses > 0) * rating,
+                 early, early * losses, early * beat]
+
 
 def game_predictions(f: ratings.Fit, g: pd.DataFrame) -> np.ndarray:
     """Predicted margin for team_id vs opponent_id rows (is_home, neutral_site). NaN when unrated."""
@@ -95,13 +165,13 @@ def game_predictions(f: ratings.Fit, g: pd.DataFrame) -> np.ndarray:
 
 def _phi(x):
     from math import erf, sqrt
-    return 0.5 * (1 + np.vectorize(erf)(np.asarray(x) / sqrt(2)))
+    return 0.5 * (1 + np.vectorize(erf, otypes=[float])(np.asarray(x, dtype=float) / sqrt(2)))
 
 
 def features(cands: pd.DataFrame, games: pd.DataFrame, margins: np.ndarray, sd: float) -> np.ndarray:
     """Feature matrix, one row per candidate, for one set of game margins.
 
-    cands: index team_id, columns share, rating, in_poll. games: team-level rows
+    cands: index team_id, columns share, rating, and early (0 when absent). games: team-level rows
     (team_id, pred_margin, opp_share), one per team per game; margins: that team's margin.
     """
     return _Features(cands, games, sd)(margins)
@@ -119,34 +189,33 @@ class _Features:
         self.p = _phi(self.pred / sd)
         self.opp_share = games["opp_share"].to_numpy(dtype=float)[keep]
         self.n = len(cands)
-        self.base = cands[["share", "rating", "in_poll"]].to_numpy(dtype=float)
+        self.share, self.rating = (cands[c].to_numpy(dtype=float) for c in ("share", "rating"))
+        self.early = cands["early"].to_numpy(dtype=float) if "early" in cands else 0.0
 
     def __call__(self, margins: np.ndarray) -> np.ndarray:
         m = np.asarray(margins)[self.keep]
         won = m > 0
         b = lambda w: np.bincount(self.idx, weights=w, minlength=self.n)
-        wins, losses = b(won.astype(float)), b((~won).astype(float))
-        room = 1 - self.base[:, 0]
-        X = np.c_[self.base, wins, losses, b(np.where(won, 1 - self.p, 0.0)) * room,
-                  b(np.where(~won, self.p, 0.0)), b((m - self.pred) / 10), losses * self.base[:, 0],
-                  losses == 0, b(np.where(won, self.opp_share, 0.0)) * room, (losses > 0) * self.base[:, 1]]
-        return X
+        return columns(self.share, self.rating, b(won.astype(float)), b((~won).astype(float)),
+                       b(np.where(won, 1 - self.p, 0.0)), b(np.where(~won, self.p, 0.0)), b((m - self.pred) / 10),
+                       b(np.where(won, self.opp_share, 0.0)), self.early)
 
 
 def week_setup(con: duckdb.DuckDBPyConnection, season: int, poll: pd.DataFrame, as_of: date,
-               games: pd.DataFrame, prior=None) -> tuple[pd.DataFrame, pd.DataFrame]:
+               games: pd.DataFrame, prior=None, f: ratings.Fit | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Candidates (share, rating, in_poll) and the candidates' games with predicted margins.
 
     games: one row per team per game: team_id, opponent_id, is_home, neutral_site
-    (and margin, for past weeks).
+    (and margin, for past weeks). f: ratings to use instead of a fit as of `as_of`.
     """
-    f = ratings.fit(con, season, as_of=as_of, prior=prior)
+    f = f or ratings.fit(con, season, as_of=as_of, prior=prior)
     r = f.ratings.set_index("team_id")
     top = r.nsmallest(TOP_RATED, "rank").index
     ids = poll.index.union(top).intersection(r.index)
     cands = pd.DataFrame(index=ids)
     cands["share"] = poll["share"].reindex(ids).fillna(0.0)
     cands["in_poll"] = (cands["share"] > 0).astype(float)
+    cands["early"] = early_weight(season, as_of + timedelta(days=1))        # as_of is the day before the poll
     cands["rating"] = r.loc[ids, "adj_em"] / 10
     cands["team"] = r.loc[ids, "team"]
     cands["our_rank"] = r.loc[ids, "rank"]
@@ -198,7 +267,9 @@ class Model:
 
 RANK_GROUPS = [5, 15, 25]             # noise groups of ranked teams: top 5, 6-15, 16-25
 VOTE_GROUPS = [0.02, 0.005]           # and of unranked ones: at least 2% of the points, 0.5%, less
-N_GROUPS = 3 * (len(RANK_GROUPS) + len(VOTE_GROUPS) + 1)
+WEEK_GROUPS = 3 * (len(RANK_GROUPS) + len(VOTE_GROUPS) + 1)
+N_GROUPS = 2 * WEEK_GROUPS            # the same groups again for polls early in the season
+EARLY_NOISE = np.exp(-1)              # early for the noise: the first EARLY_WEEKS weeks
 HOLD = 0.6                            # best of 0.3 to 1 on held-out seasons; 0.5 to 0.7 score the same
 BIG_WIN = 0.7                         # share of the votes held by the teams beaten: about one top-7 team.
                                       # 0.5 to 0.8 score about the same on held-out seasons
@@ -207,16 +278,18 @@ MIN_GROUP = 20                        # a smaller group uses everyone's misses
 
 
 def _noise_group(rank: np.ndarray, X: np.ndarray) -> np.ndarray:
-    """Noise group: rank (votes when unranked) x the week: quiet, a win that mattered, or a loss.
+    """Noise group: rank (votes when unranked) x the week: quiet, a win that mattered, or a loss,
+    apart for polls early in the season.
 
     X: columns FEATURES. Voters hardly move an idle team or one that beat a weak opponent.
     """
     rank = np.asarray(rank)
-    share, losses, upset, votes_won = (X[:, FEATURES.index(c)] for c in ("share", "losses", "upset_wins", "beat_votes"))
+    share, losses, upset, votes_won, early = (X[:, FEATURES.index(c)] for c in
+                                              ("share", "losses", "upset_wins", "beat_votes", "early"))
     week = np.where(losses > 0, 2, np.where((upset < QUIET_UPSET) & (votes_won < QUIET_VOTES), 0, 1))
     ranked = np.digitize(rank, RANK_GROUPS, right=True)
     votes = len(RANK_GROUPS) + (share[..., None] < np.array(VOTE_GROUPS)).sum(-1)
-    return np.where(rank >= 1, ranked, votes) * 3 + week
+    return np.where(rank >= 1, ranked, votes) * 3 + week + WEEK_GROUPS * (early > EARLY_NOISE)
 
 
 def fit_model(rows: pd.DataFrame, ridge: float = 1.0) -> Model:
@@ -241,8 +314,11 @@ def predict_share(m: Model, X: np.ndarray, rank: np.ndarray) -> tuple[np.ndarray
 
 
 def _beaten_share(X: np.ndarray) -> np.ndarray:
-    """Summed vote share of the teams each team beat: beat_votes without its room factor."""
-    return X[:, FEATURES.index("beat_votes")] / np.maximum(1 - X[:, FEATURES.index("share")], 1e-9)
+    """Summed vote share of the teams each team beat: beat_votes without its cap and room factor."""
+    beat = X[:, FEATURES.index("beat_votes")]
+    if EARLY:
+        beat = WIN_CAP * np.arctanh(np.minimum(beat / WIN_CAP, 1 - 1e-9))
+    return beat / np.maximum(1 - X[:, FEATURES.index("share")], 1e-9)
 
 
 # --- Simulation ------------------------------------------------------------------
@@ -425,12 +501,14 @@ def upcoming_games(con: duckdb.DuckDBPyConnection, season: int, start: datetime,
 
 def project(con: duckdb.DuckDBPyConnection, season: int, sd: float, now: datetime | None = None,
             train_seasons: list[int] | None = None, n: int = N_SIMS,
-            released_before: datetime | None = None) -> dict | None:
+            released_before: datetime | None = None, rows: pd.DataFrame | None = None) -> dict | None:
     """Projection of the next AP poll from the latest stored poll and the schedule.
 
     Already-played games since the latest poll count with their real results;
     games still to come before the next poll are simulated. Returns None without
-    a poll this season.
+    a poll this season, and after the last poll before the NCAA tournament (next_poll).
+
+    rows: training_rows of the training seasons, when the caller has them.
 
     released_before: for replaying a past week, use the last poll dated before this.
     ESPN dates a poll 08:00 UTC, hours before its real release, so `now` alone would
@@ -443,10 +521,12 @@ def project(con: duckdb.DuckDBPyConnection, season: int, sd: float, now: datetim
     if not w:
         return None
     ta, wa, da = w[0]
-    nxt = da + timedelta(days=7)
+    nxt = next_poll(con, season, da)
+    if nxt is None:
+        return None
     train = train_seasons or [s for s, in con.execute(
         "SELECT DISTINCT season FROM polls WHERE season < ? ORDER BY season", [season]).fetchall()]
-    rows = training_rows(con, train, sd)
+    rows = training_rows(con, train, sd) if rows is None else rows
     m = fit_model(rows)
     poll = poll_table(con, season, ta, wa)
     played = _past_games(con, season, da, min(now, nxt))
@@ -454,7 +534,8 @@ def project(con: duckdb.DuckDBPyConnection, season: int, sd: float, now: datetim
     future = upcoming_games(con, season, max(now, da), nxt)
     future = future[~future["game_id"].isin(played_ids)]
     games = pd.concat([played.drop(columns="margin"), future], ignore_index=True)
-    cands, g = week_setup(con, season, poll, (da - timedelta(days=1)).date(), games)
+    as_of = (da - timedelta(days=1)).date()
+    cands, g = week_setup(con, season, poll, as_of, games, f=ratings_at(con, season, as_of))
     # played games: pin the result by giving the simulation no noise on them
     g = g.merge(played[["game_id", "team_id", "margin"]], on=["game_id", "team_id"], how="left")
     sim = simulate(m, cands, g, sd, n, pin_known=True)

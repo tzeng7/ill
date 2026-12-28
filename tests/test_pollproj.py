@@ -1,10 +1,12 @@
 """AP poll projection: features, one draw per game, pinned results, probabilities that add up."""
 
+from datetime import datetime
+
 import numpy as np
 import pandas as pd
 import pytest
 
-from ncaab import pollproj as pp
+from ncaab import pollproj as pp, settings
 
 
 def cands(n=30):
@@ -40,7 +42,7 @@ def test_features_count_results_per_team():
     col = {f: i for i, f in enumerate(pp.FEATURES)}
     assert X[0, col["losses"]] == 1 and X[1, col["wins"]] == 1 and X[2, col["wins"]] == 0
     assert X[0, col["bad_losses"]] == pytest.approx(pp._phi(0.5))   # lost a game it was favored in
-    assert X[0, col["surprise"]] == pytest.approx(-0.8)            # (-3 - 5) / 10
+    assert X[0, col["surprise"]] == pytest.approx(-3 * np.tanh(0.8 / 3))      # (-3 - 5) / 10, leveling off at 3
     assert X[0, col["loss_x_share"]] == pytest.approx(c.loc[1, "share"])
 
 
@@ -71,7 +73,7 @@ def test_votes_of_beaten_teams_count_only_after_a_win():
     g = pd.concat([game(1, 1, 2, 5.0).assign(opp_share=[0.9, 0.6]), game(2, 3, 4, 5.0).assign(opp_share=[0.5, 1.0])])
     col = {f: i for i, f in enumerate(pp.FEATURES)}
     X = pp.features(c, g, np.array([3.0, -3.0, 3.0, -3.0]), 10.0)  # teams 1 and 3 win
-    assert X[0, col["beat_votes"]] == pytest.approx(0.9 * 0.4) and X[1, col["beat_votes"]] == 0.0
+    assert X[0, col["beat_votes"]] == pytest.approx(np.tanh(0.9 * 0.4)) and X[1, col["beat_votes"]] == 0.0
     assert X[2, col["beat_votes"]] == 0.0 and X[2, col["upset_wins"]] == 0.0      # every vote already: no room
     assert X[:, col["no_loss"]].tolist() == [1, 0, 1, 0]
     assert X[1, col["loss_x_rating"]] == pytest.approx(c.loc[2, "rating"]) and X[0, col["loss_x_rating"]] == 0
@@ -128,5 +130,37 @@ def test_a_big_win_can_move_a_team_up_but_never_down():
 
 def test_beaten_share_undoes_the_room_factor():
     X = np.zeros((1, len(pp.FEATURES)))
-    X[0, pp.FEATURES.index("share")], X[0, pp.FEATURES.index("beat_votes")] = 0.6, 0.8 * 0.4
+    X[0, pp.FEATURES.index("share")], X[0, pp.FEATURES.index("beat_votes")] = 0.6, np.tanh(0.8 * 0.4)
     assert np.isclose(pp._beaten_share(X)[0], 0.8)
+
+
+def test_a_result_counts_more_early_in_the_season_only():
+    day = lambda *d: pp.early_weight(2027, datetime(*d))
+    assert day(2026, 10, 19) == day(2026, 11, 8) == 1.0
+    assert day(2026, 11, 23) > day(2026, 12, 21) > day(2027, 2, 15) and day(2027, 2, 15) < 0.1
+    c, g = cands(4), game(1, 1, 2, 5.0).assign(opp_share=[0.9, 0.6])
+    col = {f: i for i, f in enumerate(pp.FEATURES)}
+    X = pp.features(c.assign(early=0.5), g, np.array([-3.0, 3.0]), 10.0)
+    assert X[0, col["early_losses"]] == 0.5 and X[1, col["early_beat_votes"]] == pytest.approx(0.5 * X[1, col["beat_votes"]])
+    late = pp.features(c, g, np.array([-3.0, 3.0]), 10.0)
+    assert (late[:, col["early"]:] == 0).all() and np.array_equal(late[:, :col["early"]], X[:, :col["early"]])
+    a, b = pp._noise_group(np.array([5]), X[:1]), pp._noise_group(np.array([5]), late[:1])
+    assert a[0] == b[0] + pp.WEEK_GROUPS and a[0] < pp.N_GROUPS
+
+
+def test_one_huge_week_levels_off():
+    # Three wins over top teams (as Louisville had in November 2026) are not worth three times one.
+    one, three = (pp.columns(np.array([0.1]), np.array([2.0]), np.array([k]), np.zeros(1), np.array([0.7 * k]), np.zeros(1),
+                             np.array([1.0 * k]), np.array([0.7 * k]), 1.0)[0] for k in (1.0, 3.0))
+    for f in ("upset_wins", "beat_votes", "early_beat_votes"):
+        i = pp.FEATURES.index(f)
+        assert one[i] < three[i] < 1.0 < 3 * one[i]
+
+
+def test_the_womens_poll_model_has_no_early_terms_or_caps():
+    settings.activate("women")
+    assert pp.early_weight(2027, datetime(2026, 11, 9)) == 0.0
+    X = pp.columns(np.array([0.2]), np.array([2.0]), np.array([3.0]), np.zeros(1), np.array([2.0]), np.zeros(1),
+                   np.array([5.0]), np.array([2.0]), 0.0)[0]
+    assert X[pp.FEATURES.index("upset_wins")] == pytest.approx(1.6) and X[pp.FEATURES.index("surprise")] == 5.0
+    assert pp._beaten_share(X[None])[0] == pytest.approx(2.0)

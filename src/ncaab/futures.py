@@ -1,8 +1,11 @@
 """Our chance for each Kalshi futures contract, the value at the current price, and the evals.
 
-Two models:
+Three models:
 
-- AP poll contracts use the poll projection (ncaab.pollproj) as it is.
+- Contracts on the next AP poll use the poll projection (ncaab.pollproj) as it is.
+- Contracts on the AP polls 2 to 4 weeks out use ncaab.pollahead. They are new and marked unproven:
+  stored under their own source ('ahead'), listed apart, and scored apart from the next poll.
+  The final poll in April is not priced.
 - Conference contracts simulate the rest of the conference schedule, then the
   tournament bracket. Team strength averages the stats ratings and the ratings
   fitted to betting lines, the same 50/50 blend as game projections. Each
@@ -16,8 +19,8 @@ each price.
 
 model_lo and model_hi are the lowest and highest chance across versions of the model:
 the blend, stats ratings alone, line ratings alone, and an outside rating alone
-(CollegeBasketballData's, live prices only: past ones are not kept). Polls have one
-version, so no range. A value that disappears in one version depends on one rating
+(CollegeBasketballData's, live prices only: past ones are not kept). The next poll has one
+version, so no range; later polls have two methods. A value that disappears in one version depends on one rating
 being right. The outside rating is there because both of ours can miss the same way. It
 is one more opinion, not a guarantee: on 2026-12-25 KenPom and Torvik had Indiana 2nd in
 the Big Ten, this one had it 3rd, and ours had it 4th and 5th.
@@ -32,7 +35,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from . import futures_why, kalshi, lineratings, matchup, pollproj, ratings
+from . import futures_why, kalshi, lineratings, matchup, pollahead, pollproj, ratings
 
 N_SIMS = 20_000
 CONFS = list(kalshi.CONF_SERIES)
@@ -46,7 +49,7 @@ DRIFT = 0.021
 MIN_EDGE = 0.03             # paper bets need this much expected profit per $1 contract, after the fee
 MAX_SPREAD = 0.20           # a wider bid-ask gap is not a usable market price
 OUTSIDE_DAYS = 3
-REPLAY_VERSION = 4          # raise it when a model behind these chances changes: the replay is then rebuilt
+REPLAY_VERSION = 7          # raise it when a model behind these chances changes: the replay is then rebuilt
 POLL_COLS = {1: "p_1", 2: "p_top2", 3: "p_top3", 5: "p_top5", 10: "p_top10", 25: "p_top25"}
 QUOTE_HOUR = 12             # replayed prices are taken at 12:00 UTC, about when the daily job runs
 
@@ -274,15 +277,21 @@ def update(con: duckdb.DuckDBPyConnection, season: int, margin_sd: float, as_of:
            now: datetime, get=None) -> dict:
     """Fetch current prices, price them, store both. Returns counts and unmatched names."""
     ids = kalshi.team_ids(con, season)
-    frames, errors = [], []
+    frames, errors, proj, listed, later = [], [], None, None, 0
     try:
         proj = pollproj.project(con, season, margin_sd, now=now)
         if proj is not None and proj["next_poll"] > now - timedelta(hours=12):
-            c = kalshi.fetch_polls(season, proj["next_poll"].date(), ids, get)
+            listed = kalshi.list_polls(get)
+            c = kalshi.fetch_polls(season, proj["next_poll"].date(), ids, get, listed)
             if not c.empty:
                 frames.append(attach(c, _priced_polls(proj), ["kind", "n"]))
-    except Exception as e:                                   # one half failing leaves the other
+    except Exception as e:                                   # one part failing leaves the others
         errors.append(f"AP poll: {type(e).__name__}: {e}")
+    if listed is not None:
+        try:
+            later = _update_later(con, season, margin_sd, now, ids, listed, proj["rows"], get)
+        except Exception as e:
+            errors.append(f"later AP polls: {type(e).__name__}: {e}")
     try:
         c = kalshi.fetch_confs(season, ids, get)
         if not c.empty:
@@ -298,14 +307,29 @@ def update(con: duckdb.DuckDBPyConnection, season: int, margin_sd: float, as_of:
     d = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
     if not d.empty:
         d = d[d["status"].isin(("active", "open"))]
-    stored = kalshi.save(con, d, now, "live") if len(d) else 0
+    stored = kalshi.save(con, kalshi.add_last_trades(con, d, get), now, "live") if len(d) else 0
     settled = 0
     try:
         settled = kalshi.settle(con, get)
     except Exception as e:                                   # the next run tries again
         errors.append(f"results: {type(e).__name__}: {e}")
-    return {"stored": stored, "errors": errors, "settled": settled,
+    return {"stored": stored, "later": later, "errors": errors, "settled": settled,
             "unmatched": sorted(set(d.loc[d["team_id"].isna(), "team_name"])) if len(d) else []}
+
+
+def _update_later(con: duckdb.DuckDBPyConnection, season: int, margin_sd: float, now: datetime, ids: dict[str, int],
+                  listed: list[dict], rows: pd.DataFrame, get=None) -> int:
+    """Price and store the AP polls 2 to 4 weeks out, as source 'ahead'. Returns contracts stored:
+    those with a real chance or a bid, because most of the hundreds listed have neither."""
+    stored = 0
+    for p in pollahead.project(con, season, margin_sd, now, rows=rows).values():
+        c = kalshi.fetch_polls(season, p["date"], ids, get, listed)
+        if c.empty:
+            continue
+        d = attach(c, p["chances"], ["kind", "n"])
+        d = d[d["status"].isin(("active", "open")) & ((d["model_p"] >= 0.005) | (d["yes_bid"].fillna(0) >= 0.01))]
+        stored += kalshi.save(con, kalshi.add_last_trades(con, d, get), now, "ahead") if len(d) else 0
+    return stored
 
 
 # --- Backtests on past seasons (no market prices) -------------------------------------------
@@ -391,7 +415,8 @@ def replay(con: duckdb.DuckDBPyConnection, season: int, margin_sd: float, now: d
     data before each price. Skips events that are stored, unless an older model priced them
     (REPLAY_VERSION). Returns contracts stored.
 
-    AP polls: the morning of the release, from the previous poll and the week's games.
+    AP polls: the morning of the release, from the previous poll and the week's games. Polls 2 to 4
+    weeks out: the day after the poll they start from, stored as 'replay_ahead'.
     Conference tournaments: the morning of the first tournament game.
     """
     _drop_old_replay(con)
@@ -399,20 +424,25 @@ def replay(con: duckdb.DuckDBPyConnection, season: int, margin_sd: float, now: d
     stored = 0
     polls = con.execute("""SELECT DISTINCT poll_date FROM polls WHERE season = ? AND season_type IN (1, 2)
                            AND poll_date < ? ORDER BY 1""", [season, now]).fetchall()
-    listed = [e for s in kalshi.POLL_SERIES.values() for e in kalshi._events(s, get)] if len(polls) > 1 else []
+    listed = kalshi.list_polls(get) if len(polls) > 1 else []
+    rows = None
     ids = kalshi.team_ids(con, season)
     for (before,), (day,) in zip(polls, polls[1:]):
         ev = [e for e in kalshi.poll_events(listed, day.date()) if e["event_ticker"] not in have]
-        if not ev or (day - before).days > 8:               # the preseason poll stands for weeks
-            continue
+        if not ev or getattr(pollproj.next_poll(con, season, before), "date", lambda: None)() != day.date():
+            continue                                        # a poll is missing between the two
         when = datetime.combine(day.date(), time(QUOTE_HOUR))
         try:
-            proj = pollproj.project(con, season, margin_sd, now=when, released_before=day)
-        except ValueError:                                  # no games yet
+            proj = pollproj.project(con, season, margin_sd, now=when, released_before=day, rows=rows)
+        except ValueError:                                  # no ratings yet
             continue
+        rows = proj["rows"]
         c = kalshi._concat([kalshi.rows(e, kalshi._markets(e["event_ticker"], get), ids, season) for e in ev])
+        if c.empty:
+            continue
         stored += _replay_prices(con, attach(c, _priced_polls(proj), ["kind", "n"]), when, get)
         log(f"replayed AP poll of {day:%b %d}")
+    stored += _replay_later(con, season, margin_sd, [d for d, in polls], listed, ids, rows, get, log)
     for conf in CONFS:
         event = next(e for e in kalshi.conf_events(season) if e["conference"] == conf and e["kind"] == "tourney")
         g = conf_games(con, season, conf)
@@ -433,18 +463,49 @@ def replay(con: duckdb.DuckDBPyConnection, season: int, margin_sd: float, now: d
     return stored
 
 
+def _replay_later(con: duckdb.DuckDBPyConnection, season: int, margin_sd: float, polls: list[datetime],
+                  listed: list[dict], ids: dict[str, int], rows: pd.DataFrame | None, get, log) -> int:
+    """Polls 2 to 4 weeks out that have since come out, at the prices of the day after the poll they
+    start from. Skips what is stored, and polls that were priced live."""
+    have = set(con.execute("""SELECT DISTINCT target_date, CASE WHEN source = 'ahead' THEN NULL ELSE quoted_at END
+                              FROM kalshi_quotes JOIN kalshi_markets USING (ticker)
+                              WHERE source IN ('ahead', 'replay_ahead')""").fetchall())
+    out, stored = {d.date() for d in polls}, 0
+    for day in polls:
+        when = datetime.combine(day.date() + timedelta(days=1), time(QUOTE_HOUR))
+        nxt = pollproj.next_poll(con, season, day)
+        want = {} if nxt is None else {(nxt + timedelta(days=7 * (k - 1))).date() for k in range(pollahead.FIRST, pollahead.LAST + 1)}
+        want = {d for d in want if d in out and not {(d, None), (d, when)} & have and kalshi.poll_events(listed, d)}
+        if not want:
+            continue
+        if rows is None:
+            past = [s for s, in con.execute("SELECT DISTINCT season FROM polls WHERE season < ? ORDER BY 1", [season]).fetchall()]
+            rows = pollproj.training_rows(con, past, margin_sd)
+        try:
+            ahead = pollahead.project(con, season, margin_sd, when, rows=rows, released_before=day + timedelta(hours=1))
+        except ValueError:                                  # no ratings yet
+            continue
+        for p in ahead.values():
+            c = kalshi.fetch_polls(season, p["date"], ids, get, listed) if p["date"] in want else pd.DataFrame()
+            if not c.empty:
+                stored += _replay_prices(con, attach(c, p["chances"], ["kind", "n"]), when, get, source="replay_ahead")
+        log(f"replayed later AP polls as of {when:%b %d}")
+    return stored
+
+
 def _drop_old_replay(con: duckdb.DuckDBPyConnection) -> None:
     """Delete replay rows made by an earlier version of the model. Live rows are never touched."""
     if con.execute("SELECT version FROM kalshi_replay").fetchall() == [(REPLAY_VERSION,)]:
         return
     con.execute("BEGIN")
-    con.execute("DELETE FROM kalshi_quotes WHERE source = 'replay'")
+    con.execute("DELETE FROM kalshi_quotes WHERE source IN ('replay', 'replay_ahead')")
     con.execute("DELETE FROM kalshi_replay")
     con.execute("INSERT INTO kalshi_replay VALUES (?)", [REPLAY_VERSION])
     con.execute("COMMIT")
 
 
-def _replay_prices(con: duckdb.DuckDBPyConnection, d: pd.DataFrame, when: datetime, get, historical: bool = False) -> int:
+def _replay_prices(con: duckdb.DuckDBPyConnection, d: pd.DataFrame, when: datetime, get, historical: bool = False,
+                   source: str = "replay") -> int:
     """Old prices for the contracts the model gives at least 0.5%, or that ever traded."""
     d = d[d["model_p"].notna() & ((d["model_p"] >= 0.005) | (d["volume"] > 0))].copy()
     px = {}
@@ -453,7 +514,8 @@ def _replay_prices(con: duckdb.DuckDBPyConnection, d: pd.DataFrame, when: dateti
     d["yes_bid"] = [px.get(t, (None, None))[0] for t in d["ticker"]]
     d["yes_ask"] = [px.get(t, (None, None))[1] for t in d["ticker"]]
     d["volume"] = np.nan                                    # only the final volume is known, not the volume then
-    return kalshi.save(con, d, when, "replay")
+    d = d[d["yes_bid"].notna() | d["yes_ask"].notna()] if source == "replay_ahead" else d
+    return kalshi.save(con, d, when, source)
 
 
 # --- Evals: the model against Kalshi's price ---------------------------------------------------
@@ -532,9 +594,10 @@ def _bets(b: pd.DataFrame) -> dict | None:
 
 
 def evaluate(con: duckdb.DuckDBPyConnection) -> dict:
-    """Accuracy against Kalshi and paper bets, for live prices and the replay separately."""
+    """Accuracy against Kalshi and paper bets, separately for live prices, polls 2 to 4 weeks
+    out ('ahead'), and the replays of both."""
     out = {}
-    for source in ("live", "replay"):
+    for source in ("live", "ahead", "replay", "replay_ahead"):
         d = _priced(con, source)
         if d.empty:
             continue
@@ -563,18 +626,20 @@ def page(con: duckdb.DuckDBPyConnection, season: int) -> dict | None:
     after the fee, still positive across its range, bid-ask gap up to MAX_SPREAD.
     """
     last = con.execute("""SELECT max(quoted_at) FROM kalshi_quotes q JOIN kalshi_markets m USING (ticker)
-                          WHERE source = 'live' AND season = ?""", [season]).fetchone()[0]
+                          WHERE source = 'live' AND season = ?""", [season]).fetchall()[0][0]
     ev = evaluate(con)
     if last is None and not ev:
         return None
     d = con.execute("""SELECT q.*, m.* EXCLUDE (ticker) FROM kalshi_quotes q JOIN kalshi_markets m USING (ticker)
-                       WHERE source = 'live' AND season = ? AND quoted_at = ? AND settle_value IS NULL
+                       WHERE source IN ('live', 'ahead') AND season = ? AND quoted_at = ? AND settle_value IS NULL
                          AND (model_p >= 0.005 OR yes_bid >= 0.01)""", [season, last]).df()
     names = dict(con.execute("SELECT team_id, any_value(team) FROM d1_team_games WHERE season = ? GROUP BY 1",
                              [season]).fetchall())
     order = {"top": 0, "rank": 1, "tourney": 2, "reg": 3}
     markets = []
-    for (kind, event), g in d.groupby(["kind", "event_ticker"]):
+    latest = con.execute("SELECT max(poll_date) FROM polls WHERE season = ? AND season_type IN (1, 2)", [season]).fetchall()[0][0]
+    nxt = pollproj.next_poll(con, season, latest) if latest else None
+    for (source, kind, event), g in d.groupby(["source", "kind", "event_ticker"]):
         n, conf = (None if pd.isna(g["n"].iloc[0]) else int(g["n"].iloc[0])), g["conference"].iloc[0]
         rows_ = []
         for r in g.sort_values(["model_p", "yes_bid"], ascending=False).itertuples():
@@ -584,15 +649,20 @@ def page(con: duckdb.DuckDBPyConnection, season: int) -> dict | None:
                           "p": round(r.model_p, 4), "lo": round(r.model_lo, 4), "hi": round(r.model_hi, 4),
                           "bid": r.yes_bid, "ask": r.yes_ask, "side": v and v["side"],
                           "price": v and round(v["price"], 4), "edge": v and round(v["edge"], 4),
-                          "roi": v and round(v["roi"], 4), "value": ok})
+                          "roi": v and round(v["roi"], 4), "value": ok, "traded": bool(r.volume > 0),
+                          "last_at": None if pd.isna(r.last_trade_at) else r.last_trade_at.isoformat(timespec="minutes") + "+00:00",
+                          "last_price": None if pd.isna(r.last_price) else r.last_price})
         markets.append({"key": event, "kind": kind, "label": _label(kind, n, conf), "n": n, "conf": conf,
                         "date": None if pd.isna(g["target_date"].iloc[0]) else str(pd.Timestamp(g["target_date"].iloc[0]).date()),
                         "teams": rows_})
+        if source == "ahead":                                # polls from the latest one; shown as unproven
+            days = (pd.Timestamp(g["target_date"].iloc[0]).date() - nxt.date()).days if nxt else 7
+            markets[-1]["ahead"] = max(days // 7 + 1, 2)
     try:
         _add_reasons(con, season, last, markets, names)
     except Exception as e:                                   # the prices still show without them
         print(f"warning: no reasons for the futures values ({type(e).__name__}: {e})")
-    markets.sort(key=lambda m: (order[m["kind"]], m["n"] or 0, CONFS.index(m["conf"]) if m["conf"] in CONFS else 0))
+    markets.sort(key=lambda m: (m.get("ahead", 0), order[m["kind"]], m["n"] or 0, CONFS.index(m["conf"]) if m["conf"] in CONFS else 0))
     return {"season": season, "quoted_at": None if last is None else last.isoformat(timespec="minutes") + "+00:00",
             "min_edge": MIN_EDGE, "max_spread": MAX_SPREAD, "markets": markets, "evals": ev}
 
@@ -604,10 +674,13 @@ def _add_reasons(con: duckdb.DuckDBPyConnection, season: int, when: datetime, ma
     for m in markets:
         for t in (t for t in m["teams"] if t["value"]):
             if m["kind"] in ("top", "rank"):
-                if m["date"] not in weeks:
-                    weeks[m["date"]] = futures_why.this_week(con, season, date.fromisoformat(m["date"]), when, names)
-                w = weeks[m["date"]]
-                if w is not None:
+                day = date.fromisoformat(m["date"]) - timedelta(days=7 * (m.get("ahead", 1) - 1))      # the next poll
+                if day not in weeks:
+                    weeks[day] = futures_why.this_week(con, season, day, when, names)
+                w = weeks[day]
+                if w is not None and m.get("ahead"):
+                    t["why"] = futures_why.later_reason(w, t["id"], m["ahead"], t["side"], t["lo"], t["hi"])
+                elif w is not None:
                     t["why"] = futures_why.poll_reason(w, t["id"], m["kind"], m["n"], t["side"])
                 continue
             if m["conf"] not in confs:
@@ -633,7 +706,8 @@ def text(p: dict | None, top: int = 15) -> str:
     if p is None:
         return "no Kalshi prices stored yet"
     L = []
-    for source, name in (("live", "Live record"), ("replay", "Replay of past prices")):
+    for source, name in (("live", "Live record"), ("ahead", "AP polls 2 to 4 weeks out"), ("replay", "Replay of past prices"),
+                         ("replay_ahead", "Replay of polls 2 to 4 weeks out")):
         e = p["evals"].get(source)
         if not e:
             continue
@@ -646,9 +720,17 @@ def text(p: dict | None, top: int = 15) -> str:
             L.append(f"  paper bets: {b['bets']} ({b['open']} open)" + (
                 f"; settled {b['settled']}: profit ${b['profit']:+.2f} on ${b['spent']:.2f}, "
                 f"model expected ${b['expected_profit']:+.2f}" if b["settled"] else ""))
-    rows_ = sorted(((t, m) for m in p["markets"] for t in m["teams"] if t["value"]), key=lambda x: -x[0]["edge"])
-    L += ["", f"Value at the current price (at least {MIN_EDGE:.0%} after the fee, and positive across our range): {len(rows_)}"]
-    for t, m in rows_[:top]:
-        L.append(f"  {m['label']:26} {t['team'][:20]:20} {t['side']:3} at {t['price'] * 100:3.0f}c  ours "
-                 f"{(t['p'] if t['side'] == 'Yes' else 1 - t['p']):4.0%}  value {t['edge'] * 100:+5.1f}c")
+    for later, title in ((False, "Value at the current price"), (True, "Later AP polls, UNPROVEN: value at the current price")):
+        rows_ = sorted(((t, m) for m in p["markets"] for t in m["teams"] if t["value"] and bool(m.get("ahead")) == later),
+                       key=lambda x: -x[0]["edge"])
+        if later and not any(m.get("ahead") for m in p["markets"]):
+            continue
+        L += ["", f"{title} (at least {MIN_EDGE:.0%} after the fee, and positive across our range): {len(rows_)}"]
+        L += [_line(t, m) for t, m in rows_[:top]]
     return "\n".join(L)
+
+
+def _line(t: dict, m: dict) -> str:
+    name = m["label"] + (f", {date.fromisoformat(m['date']):%b %d}" if m.get("ahead") else "")
+    return (f"  {name:34} {t['team'][:20]:20} {t['side']:3} at {t['price'] * 100:3.0f}c  ours "
+            f"{(t['p'] if t['side'] == 'Yes' else 1 - t['p']):4.0%}  value {t['edge'] * 100:+5.1f}c")

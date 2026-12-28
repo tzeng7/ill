@@ -95,7 +95,10 @@ def refresh(con: duckdb.DuckDBPyConnection, league: str, season: int, names: dic
     todo = [r for r in refs if (r[0], r[1]) not in have] + [r for r in recent if (r[0], r[1]) in have]
     rows = []
     for t, w, url in todo:
-        rows += parse_week(_get(url), season, t, w)
+        week = parse_week(_get(url), season, t, w)
+        if t < 3 and week and 4 <= week[0]["poll_date"].month <= 6:
+            continue                                     # the final poll filed as a regular week; type 3 has it
+        rows += week
     if not rows:
         return 0, []
     ids = team_map(con, league, {r["espn_id"] for r in rows}, names)
