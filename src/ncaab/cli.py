@@ -763,6 +763,8 @@ def cmd_futures(args) -> None:
     con, league, st = _league_db(args)
     season, now = args.season, datetime.now(timezone.utc).replace(tzinfo=None)
     try:
+        if league == "women":
+            return _women_futures(con, args, st.margin_sd, now)
         if args.backtest:
             past = [s for s, in con.execute("SELECT DISTINCT season FROM polls WHERE season < ? ORDER BY 1",
                                             [season]).fetchall()]
@@ -803,6 +805,30 @@ def cmd_futures(args) -> None:
             raise SystemExit("no futures priced")
     finally:
         con.close()
+
+
+def _women_futures(con, args, sd: float, now: datetime) -> None:
+    import pandas as pd
+    from ncaab import matchup, women_futures as wf
+    if args.replay:
+        raise SystemExit("--replay is men only")
+    if args.backtest:
+        past = [s for s, in con.execute("""SELECT DISTINCT season FROM team_games WHERE season < ? AND tournament = 'NCAA'
+                                           AND season - 1 IN (SELECT season FROM team_games) ORDER BY 1""", [args.season]).fetchall()]
+        print(f"Seasons {past}, four dates each: log loss of the champion's chance (lower is better) next to guessing evenly")
+        print(wf.summarize(pd.concat([wf.backtest(con, s, sd) for s in past])).round(3).to_string())
+        return
+    r = {"stored": 0, "errors": []}
+    if not args.no_fetch:
+        r = wf.update(con, args.season, sd, matchup.latest_as_of(con, args.season), now)
+        print(f"{r['stored']} open contracts priced, {r['settled']} settled since last time")
+        for e in r["errors"]:
+            print(f"warning: {e}", file=sys.stderr)
+        if r["unmatched"]:
+            print(f"warning: no team match for {r['unmatched']}", file=sys.stderr)
+    print(wf.text(wf.page(con, args.season), args.top))
+    if r["errors"] and not r["stored"]:
+        raise SystemExit("no futures priced")
 
 
 def cmd_report(args) -> None:
@@ -976,6 +1002,7 @@ def main(argv: list[str] | None = None) -> None:
     fu.add_argument("--replay", action="store_true",
                     help="also price contracts that already paid out, at their old prices (once per contract)")
     fu.add_argument("--backtest", action="store_true", help="score the model on past seasons instead (no prices)")
+    fu.add_argument("--women", action="store_true", help="the women's title and conference tournaments (data/ncaaw.duckdb)")
     fu.add_argument("--top", type=int, default=15)
     fu.add_argument("--force", action="store_true", help="ignore the monthly API call limit")
     fu.set_defaults(fn=cmd_futures)

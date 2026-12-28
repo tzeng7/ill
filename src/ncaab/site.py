@@ -27,7 +27,7 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
-from . import blowout, espn, futures, ingest, lineratings, notes, odds, pbp, players, profile, ratings, recap, schedule
+from . import blowout, espn, futures, ingest, lineratings, notes, odds, pbp, players, profile, ratings, recap, schedule, women_futures
 from .matchup import MARGIN_SD, Side, latest_as_of, predict
 
 POWER_CONFS = ["ACC", "Big Ten", "Big 12", "SEC", "Big East"]
@@ -405,7 +405,7 @@ def build(con: duckdb.DuckDBPyConnection, season: int, out: Path, now: datetime 
     mp = model_page(con, season)
     if mp is not None:
         _write(out / "model.json", mp)
-    fp = futures.page(con, season) if league == "men" else None
+    fp = (futures if league == "men" else women_futures).page(con, season)
     if fp is not None:
         _write(out / "futures.json", fp)
 

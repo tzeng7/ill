@@ -73,14 +73,13 @@ function statusEl(st) {
 // ---------- men / women ----------
 // The women's site is a second copy of these files under w/, with its own data.
 const WOMEN = () => DATA.league === "women";
-const SHARED_PAGES = ["", "games", "matchup", "bracket", "polls", "model"];   // team ids differ between the two sites
+const SHARED_PAGES = ["", "games", "matchup", "bracket", "polls", "futures", "model"];   // team ids differ between the two sites
 function setupLeague() {
   const w = WOMEN();
   document.querySelector(".brand").textContent = w ? "NCAAW ratings" : "NCAAB ratings";
   document.title = w ? "NCAAW ratings" : "NCAAB ratings";
   if (w) {
     document.querySelector('nav a[data-route="availability"]').remove();   // needs player box scores
-    document.querySelector('nav a[data-route="futures"]').remove();        // men's markets only
     document.querySelector('nav a[data-route="recaps"]').remove();         // men's play-by-play only
     document.querySelector("footer p").replaceChildren("Game data: ESPN, via ",
       h("a", { href: "https://github.com/sportsdataverse/wehoop" }, "sportsdataverse"),
@@ -119,7 +118,7 @@ async function route() {
   if (page === "recap" && arg) return renderRecap(arg);
   if (page === "bracket") return renderBracket();
   if (page === "polls") return renderPolls();
-  if (page === "futures") return renderFutures();
+  if (page === "futures") return WOMEN() ? renderWomenFutures() : renderFutures();
   if (page === "model") return renderModel();
   if (page === "games") return renderGames();
   if (page === "availability") return renderAvailability();
@@ -904,6 +903,57 @@ async function renderFutures() {
     M.length ? h("section", null, h("h2", null, "All markets"), h("div", { class: "filters" }, pick), box,
       h("p", { class: "muted small" }, "Range, conferences: the lowest and highest chance when team strength comes from our stats ratings, betting-line ratings, both, or CollegeBasketballData's ratings. " +
         "Range, next AP poll: where 90% of our chances fall when the model is refit 40 times on reshuffled past polls. It does not cover news or voters acting in a new way. Range, later polls: our two methods. A dash means neither side has value.")) : "");
+  if (M.length) show(M[0].key);
+}
+
+// The women's page: national title and conference tournaments (women_futures.py).
+function womenFuturesTable(rows, withMarket) {
+  const usd = (x) => x >= 1 ? "$" + Math.round(x).toLocaleString() : x > 0 ? "<$1" : "$0";
+  const cent = (x) => x == null ? "–" : `${+(x * 100).toFixed(1)}¢`;            // title prices move in tenths of a cent
+  const head = [["Team", "l"], ...(withMarket ? [["Market", "l"]] : []), ["Our chance"], ["Range", "wide"], ["Yes bid / ask", "wide"],
+    ["Better side"], ["For sale"], ["Traded", "wide"], ["Value"]];
+  const note = (t) => [withMarket ? t.why : "", t.warn ? h("b", null, t.warn) : "",
+    t.skip === "size" ? "Held back: almost nothing is for sale at this price." : t.skip === "player" ? "Held back until our ratings catch up with that." : "",
+    t.rivals.length && (t.value || t.skip) ? `This also leans on a rival missing a regular: ${t.rivals.join(", ")}.` : ""].filter(Boolean);
+  return h("div", { class: "scroll" }, h("table", { class: "wfutures" },
+    h("thead", null, h("tr", null, head.map(([c, k]) => h("th", { class: k || "", scope: "col" }, c)))),
+    h("tbody", null, rows.flatMap(({ t, m }) => { const n = note(t); return [h("tr", { class: n.length ? "has-why" : "" },
+      h("td", { class: "l" }, teamLink(t.id, t.team)), withMarket ? h("td", { class: "l" }, m.label) : "",
+      h("td", null, h("b", null, chance(t.p))),
+      h("td", { class: "wide muted" }, chance(t.lo) === chance(t.hi) ? chance(t.lo) : `${chance(t.lo)}–${chance(t.hi)}`),
+      h("td", { class: "wide" }, `${cent(t.bid)} / ${cent(t.ask)}`),
+      h("td", { class: "side" }, t.edge > 0 ? `${t.side} at ${cent(t.price)}` : "–"), h("td", null, t.edge > 0 ? usd(t.size) : "–"),
+      h("td", { class: "wide" }, Math.round(t.volume).toLocaleString()),
+      h("td", { class: t.value ? "up" : "muted" }, t.edge == null ? "–" : h(t.value ? "b" : "span", null, signed(t.edge * 100, 1) + "¢"))),
+      ...(n.length ? [h("tr", { class: "why" }, h("td", { colspan: head.length }, n.flatMap((x, i) => i ? [" ", x] : [x])))] : [])]; }))));
+}
+
+async function renderWomenFutures() {
+  if (FUTURES === undefined) FUTURES = await fetchOptional("futures.json");
+  if (!FUTURES) {
+    app.replaceChildren(h("h1", null, "Kalshi futures"), h("p", { class: "muted" }, "No prices stored yet. They appear after the next update."));
+    return;
+  }
+  const F = FUTURES, M = F.markets, all = M.flatMap((m) => m.teams.map((t) => ({ t, m }))).sort((a, b) => b.t.edge - a.t.edge);
+  const best = all.filter((x) => x.t.value), held = all.filter((x) => x.t.skip);
+  const when = new Date(F.quoted_at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const box = h("div");
+  const show = (key) => { const m = M.find((x) => x.key === key); box.replaceChildren(
+    h("p", { class: "sub" }, `${m.volume.toLocaleString()} contracts traded so far.` + (m.thin ? " Thinly traded: a small order can move these prices." : "")),
+    womenFuturesTable(m.teams.map((t) => ({ t, m })), false)); };
+  const pick = h("select", { "aria-label": "Market", onchange: (e) => show(e.target.value) }, M.map((m) => h("option", { value: m.key }, m.label)));
+  app.replaceChildren(h("h1", null, "Kalshi futures"),
+    h("p", { class: "sub" }, `Our chance next to Kalshi's price. Prices from ${when}; check the current price before relying on a value.`),
+    h("section", null, h("h2", null, "How it has done"), h("p", { class: "sub" }, futuresVerdict(F.evals)), futuresRecord(F.evals)),
+    M.length ? h("section", null, h("h2", null, "Largest values"),
+      h("p", { class: "sub" }, `Expected profit per $1 contract after Kalshi's fee, if our chance is right. Listed when it is at least ${cents(F.min_edge)}, stays above zero across our range, and at least $${F.min_size} is for sale. Values in one market often win or lose together.`),
+      best.length ? womenFuturesTable(best, true) : h("p", null, "No contract qualifies at these prices.")) : "",
+    held.length ? h("section", null, h("h2", null, "Held back"),
+      h("p", { class: "sub" }, "The price looks good against our chance, but the note says why not to trust it."), womenFuturesTable(held, true)) : "",
+    M.length ? h("section", null, h("h2", null, "All markets"), h("div", { class: "filters" }, pick), box,
+      h("p", { class: "muted small" }, "For sale: what it costs to buy everything offered at that price. Traded: contracts so far. " +
+        "Range: the lowest and highest chance when our ratings start from who is playing this season, from last season's team, or from nothing. " +
+        `Missing players come from box scores through ${F.players_through || "no date yet"}. We do not see injury reports, or freshmen before they play.`)) : "");
   if (M.length) show(M[0].key);
 }
 

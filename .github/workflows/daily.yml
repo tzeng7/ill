@@ -97,6 +97,7 @@ jobs:
           uv run ncaab daily --women --history 2021
           uv run ncaab polls --women --no-fetch || echo "::warning::women's AP projection failed"
           uv run ncaab report --women || echo "::warning::women's report failed"
+          uv run ncaab futures --women || echo "::warning::women's Kalshi prices failed"
 
       - name: Save women's database
         if: steps.women.outcome == 'success'

@@ -123,6 +123,7 @@ def rows(event: dict, markets: list[dict], ids: dict[str, int], season: int) -> 
                     "target_date": event.get("target_date"), "team_name": name,
                     "team_id": ids.get(ALIASES.get(key, key)), "settle_value": settle_value(m),
                     "yes_bid": _money(m, "yes_bid"), "yes_ask": _money(m, "yes_ask"),
+                    "yes_bid_size": float(m.get("yes_bid_size_fp") or 0), "yes_ask_size": float(m.get("yes_ask_size_fp") or 0),
                     "volume": float(m.get("volume_fp") or 0), "status": m.get("status")})
     return pd.DataFrame(out)
 
@@ -209,8 +210,9 @@ def add_last_trades(con: duckdb.DuckDBPyConnection, d: pd.DataFrame, get=None) -
 
 MARKET_COLS = ["ticker", "event_ticker", "season", "kind", "n", "conference", "target_date",
                "team_name", "team_id", "settle_value"]
+EXTRA_COLS = {"yes_bid_size": float("nan"), "yes_ask_size": float("nan"), "skip": None}     # optional in save()
 QUOTE_COLS = ["quoted_at", "ticker", "source", "yes_bid", "yes_ask", "volume", "model_p", "model_lo", "model_hi",
-              "last_trade_at", "last_price"]
+              "last_trade_at", "last_price", *EXTRA_COLS]
 
 
 def save(con: duckdb.DuckDBPyConnection, df: pd.DataFrame, when: datetime, source: str) -> int:
@@ -222,6 +224,9 @@ def save(con: duckdb.DuckDBPyConnection, df: pd.DataFrame, when: datetime, sourc
         d[col] = d[col] if col in d else none
     for col in ("n", "team_id"):
         d[col] = d[col].astype("Int64")
+    for col, none in EXTRA_COLS.items():
+        d[col] = d[col] if col in d else none
+    d["skip"] = d["skip"].astype("string")
     con.register("new_k", d)
     try:
         con.execute(f"INSERT OR REPLACE INTO kalshi_markets BY NAME SELECT {', '.join(MARKET_COLS)} FROM new_k")

@@ -338,7 +338,7 @@ CREATE TABLE IF NOT EXISTS kalshi_markets (
     ticker       VARCHAR PRIMARY KEY,
     event_ticker VARCHAR NOT NULL,
     season       INTEGER NOT NULL,
-    kind         VARCHAR NOT NULL,          -- 'top' (AP top N), 'rank' (AP exactly N), 'reg', 'tourney'
+    kind         VARCHAR NOT NULL,          -- 'top' (AP top N), 'rank' (AP exactly N), 'reg', 'tourney', 'title'
     n            INTEGER,                   -- N for 'top' and 'rank'
     conference   VARCHAR,                   -- for 'reg' and 'tourney'
     target_date  DATE,                      -- the poll's release date, for 'top' and 'rank'
@@ -365,6 +365,9 @@ CREATE TABLE IF NOT EXISTS kalshi_quotes (
 );
 ALTER TABLE kalshi_quotes ADD COLUMN IF NOT EXISTS last_trade_at TIMESTAMP;   -- UTC, the newest trade before quoted_at;
 ALTER TABLE kalshi_quotes ADD COLUMN IF NOT EXISTS last_price DOUBLE;         -- its Yes price. NULL: never traded, or not looked up
+ALTER TABLE kalshi_quotes ADD COLUMN IF NOT EXISTS yes_bid_size DOUBLE;   -- contracts wanted at yes_bid; NULL before 2026-12-28
+ALTER TABLE kalshi_quotes ADD COLUMN IF NOT EXISTS yes_ask_size DOUBLE;   -- contracts for sale at yes_ask
+ALTER TABLE kalshi_quotes ADD COLUMN IF NOT EXISTS skip VARCHAR;          -- women: why a value was held back, 'player' or 'size'
 
 -- The model version (futures.REPLAY_VERSION) behind the stored replay rows. At most one row.
 CREATE TABLE IF NOT EXISTS kalshi_replay (
