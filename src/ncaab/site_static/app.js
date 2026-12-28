@@ -908,7 +908,7 @@ function awardsSection(A) {
   show(A.markets[0].key);
   return h("section", { class: "awards" }, h("h2", null, "Player of the year (unproven)"),
     h("p", { class: "sub" }, "Our chance comes from box scores, team strength and the AP preseason All-America vote. In 14 past seasons, from Dec 24, the winner was usually in our top two. " +
-      "But last season Kalshi's prices were closer than ours until February: on Dec 25 it had the winner, Cameron Boozer, at 46–60¢ and we had him at 16%. Trust the price over us when they disagree. " +
+      "But last season Kalshi's prices were closer than ours until February: on Dec 25 it had the winner, Cameron Boozer, at 46–60¢ and we had him at 20%. Trust the price over us when they disagree. " +
       (A.markets.some((m) => m.teams.some((t) => t.value)) ? "Values in bold pass the same test as the team markets." : "No contract has value at these prices.")),
     h("div", { class: "filters" }, pick), box,
     A.unlisted.length ? h("p", { class: "small" }, "No Kalshi contract: " + A.unlisted.map((x) => `${x.player} (${x.team}), ${chance(x.p)}`).join("; ") + ".") : "",

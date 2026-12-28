@@ -57,6 +57,17 @@ def test_history_has_one_winner_a_season_and_no_future_features():
     assert (h["as_of"] <= pd.to_datetime(h["season"].astype(str) + "-03-14")).all()
 
 
+def test_history_holds_only_players_who_were_in_the_pool_that_day():
+    """A later All-American outside the pool must not be added: that leaks the future into the weights."""
+    h = poy.history()
+    size = h[h["preseason"] == 0].groupby(["season", "as_of"]).size()
+    assert size.max() <= poy.POOL
+    for _, g in h.groupby(["season", "as_of"]):
+        rest = g[g["preseason"] == 0]
+        cut = g["game_score"].nlargest(poy.POOL).min()
+        assert (rest["game_score"] >= cut - .011).all()             # stored to two decimals
+
+
 def test_fit_is_at_its_minimum_and_chances_add_to_one():
     h = poy.history()
     b = poy.fit(h)

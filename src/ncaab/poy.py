@@ -9,16 +9,17 @@ stand in for that, all known on the day of the price:
 
 A softmax turns them into chances that add to 1 over every player. The weights move with the
 calendar, because voters care less about November by March. They are fitted to poy_history.csv:
-14 seasons (2013-26), six dates each, with the winner and the AP All-America teams.
+14 seasons (2013-26), six dates each, with the winner and the AP All-America teams. It holds only
+players who were in the pool on that date: adding later All-Americans would teach it the future.
 
 The chance is the average of two versions, with and without the preseason votes, and the range runs
-between them. The preseason votes helped in only 8 of 14 held-out seasons, so they are not trusted
+between them. The preseason votes helped in only 7 of 14 held-out seasons, so they are not trusted
 alone. `backtest` holds out whole seasons.
 
 What it does not know: injuries (a player who missed his team's last game is held back), how a
 player is talked about, freshmen's reputations, and other people's odds. In the only past market
 with prices (Naismith 2026) Kalshi was well ahead of this model until February: on December 25,
-2025 Cameron Boozer, who won, was 46-60 cents there and 16% here.
+2025 Cameron Boozer, who won, was 46-60 cents there and 20% here.
 
 The Wooden and Naismith awards went to the same player in all 14 seasons and the AP award in 13, so
 all three get the same chance. Votes come before the NCAA tournament: nothing after Selection

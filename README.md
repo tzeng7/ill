@@ -437,19 +437,36 @@ These contracts have had prices since December 16. The first that `--replay` can
 `poy.py` prices the men's Wooden, Naismith and AP player of the year markets. **It is unproven.** `ncaab futures` runs it, and the Futures page lists it apart from the team markets.
 
 - **Chance:** a softmax over the 60 players with the best average Game Score, plus the AP preseason All-America team. It uses Game Score, team strength (from this season's margins) and the preseason team, with weights that change through the season.
-- **Training:** `poy_history.csv`, 14 seasons (2013–26) on six dates each, with the winners and the AP All-America teams. Box scores are from CollegeBasketballData; awards were read from Wikipedia.
-- **Range:** the chance without the preseason vote and with it; ours is the average. The vote helped in 8 of 14 held-out seasons, which is within noise.
+- **Training:** `poy_history.csv`, 14 seasons (2013–26) on six dates each, with the winners and the AP All-America teams. Box scores are from CollegeBasketballData; awards were read from Wikipedia. A date holds only the players who were in the pool that day. Until 2026-12-28 it also held 418 rows of players who made an All-America team later, which leaked the future into both the weights and the backtest.
+- **Range:** the chance without the preseason vote and with it; ours is the average. The vote helped in 7 of 14 held-out seasons, which is within noise.
 - **Held back:** Yes on a player who missed his team's last game, and prices with under $10 for sale.
 - **Each fall:** add the new AP preseason team to `PRESEASON` in `poy.py`. Without it the season is priced without that vote.
 
 | Each season held out | Dec 1 | Dec 24 | Jan 15 | Feb 5 | Feb 25 | Mar 14 |
 |---|---|---|---|---|---|---|
-| Log loss of the winner's chance (even guess over 60 players: 4.09) | 2.57 | 1.71 | 1.18 | 0.88 | 1.00 | 0.95 |
-| Winner's median rank | 3 | 2 | 1 | 1 | 1.5 | 1.5 |
-| Our favorite: said | 26% | 41% | 46% | 54% | 52% | 58% |
-| Our favorite: won | 31% | 29% | 57% | 71% | 50% | 50% |
+| Log loss of the winner's chance (even guess over 60 players: 4.09) | 2.50 | 1.59 | 1.09 | 0.79 | 0.89 | 0.89 |
+| Winner's median rank | 2 | 2 | 1 | 1 | 1 | 1 |
+| Our favorite: said | 34% | 49% | 54% | 60% | 54% | 60% |
+| Our favorite: won | 38% | 43% | 64% | 64% | 57% | 57% |
 
-**Against Kalshi** there is one past market with prices, Naismith 2026, and Kalshi was closer until February. On December 25, 2025 the winner, Cameron Boozer, was at 46–60 cents there and 16% here; on January 16, 63–69 cents and 26%; on February 6, 81–86 cents and 79%.
+Do not compare this table with figures from before 2026-12-28. The average fell from 1.361 to 1.270 when the leaked players were removed, but 0.056 of that is the cleaner pool being easier to score. The weights themselves gained 0.035 (se 0.040, better in 9 of 14 seasons), which is within noise. The table is still slightly flattering: `TIER_WEIGHT` and `L2` were compared on these same seasons, and December 1 skips 2021, when the winner's team had played too few games to be in the pool.
+
+**Against Kalshi** there is one past market with prices, Naismith 2026, and Kalshi was closer until February. On December 25, 2025 the winner, Cameron Boozer, was at 46–60 cents there and 20% here; on January 16, 63–69 cents and 33%; on February 6, 81–86 cents and 85%.
+
+**Tried and not added (2026-12-28).** Each was added alone to the corrected history, with seasons held out. Gain is in log loss (the error is 1.27); "se" is its standard error over 14 seasons.
+
+| Idea | Gain | se |
+|---|---|---|
+| Lead over his best teammate | +0.024 | 0.039 |
+| Better than usual against strong teams | +0.005 | 0.011 |
+| Last eight games | +0.004 | 0.016 |
+| Last season's All-America team | −0.006 | 0.042 |
+| Win percentage | −0.006 | 0.016 |
+| Strength of opponents | −0.019 | 0.065 |
+| Points per game | −0.038 | 0.057 |
+| Share of his team's plays | −0.050 | 0.053 |
+
+None is clear of noise. Picking the best idea without seeing the test season lost 0.022. Points, share of plays and opponents did predict the All-America first team better, but not the winner. A pool of 150 players was no better than 60. Sharpening the chances gained 0.018 (se 0.043) when its strength was picked without the test season, and made the All-America first team worse.
 
 ### Women's futures
 
